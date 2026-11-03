@@ -2441,9 +2441,25 @@ def tick(plan: Plan, dry=False, close_panes=False):
     reaped = reap(plan, close_panes)
     claimed = drain_spool(plan)
 
+    # A VERDICT ALREADY ON DISK IS NOT A REASON TO SKIP. This read
+    # `and not plan.verdict(tid)`, which looks thrifty and is a trap. The set
+    # above is ALREADY only what this tick drained or reaped, so the guard
+    # bought nothing but an unrecoverable state: `templates/verify-on-stop.sh`
+    # runs `verify` over the WHOLE plan on every agent Stop, so a task nobody
+    # has started yet routinely gets a refuting VERDICT.json written long
+    # before its worker runs. With that file present the tick never looked
+    # again — the work was genuinely done, the done-command would have passed,
+    # and `run` printed "nothing in flight and nothing ready — the plan is
+    # STUCK" until a person typed `verify` by hand. A loop that needs a human
+    # to leave a state it entered by itself is not a loop.
+    #
+    # THE COST is one done-command re-run per CLAIM — not per task, and not per
+    # tick. A task nobody claimed or reaped is not in this set and is not
+    # touched, which is the whole reason the scope can be trusted without the
+    # guard.
     verdicts = {}
     for tid in sorted(set(claimed) | set(reaped)):
-        if tid in plan.tasks and not plan.verdict(tid):
+        if tid in plan.tasks:
             verdicts[tid] = take_verdict(plan, tid)
 
     plan.__init__(plan.root, plan.readonly)                     # re-read: statuses changed

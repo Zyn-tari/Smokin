@@ -1205,6 +1205,71 @@ chk("a receipt the emitter wrote reads as fresh", S.Plan(q).receipt("T1").get("s
 (q / "tasks" / "T1" / "FINDINGS.md").write_text("emitted\n" * 2)
 chk("...and stale once the artifact changes", S.Plan(q).receipt("T1").get("stale"), True)
 
+print("\n=== D18 \u00b7 the tick re-judges what it drained ===")
+# THE DEFECT (QA 2026-09-22 \u00a73). `verify` calls take_verdict unconditionally; the
+# tick guarded it with `and not plan.verdict(tid)`. So a verdict already on disk
+# was never refreshed by the loop - and `templates/verify-on-stop.sh` runs
+# `verify` over the WHOLE plan on every agent Stop, which means a refuting
+# verdict for a task nobody has started yet is the NORMAL case, not an odd one.
+# Once that task's worker really finished, the tick skipped it, `state` read the
+# stale refutation beside the fresh claim as `refuted`, and `run` reported the
+# plan STUCK with the work sitting there done. Only a person typing `verify`
+# could clear it, which is the part that makes it a defect and not a cost.
+
+def judged_plan(name, claim_for, tids=("T1", "T2")):
+    """Tasks in an IDENTICAL state - work done, fresh receipt, refuting verdict
+    on disk. The only difference between them is which one has a spool pointer
+    for the tick to drain, which is exactly the scope the fix claims to respect."""
+    q = mkplan(name, [dict(tid=t, owner="worker-%s" % t) for t in tids])
+    (q / ".smokin" / "spool" / "inbox").mkdir(parents=True, exist_ok=True)
+    for tid in tids:
+        (q / "tasks" / tid / "OUT.md").write_text("the work landed\n")
+        (q / "tasks" / tid / "RECEIPT.json").write_text(json.dumps({
+            "schema": "smokin.receipt/1", "seq": "rTEST:%s:1" % tid, "run": "rTEST",
+            "task": tid, "attempt": 1, "terminal": "ok", "claim": "done",
+            "source": "test", "artifacts": {"OUT.md": h("the work landed\n")}}))
+        (q / "tasks" / tid / "VERDICT.json").write_text(json.dumps({
+            "pass": False, "exit": 1, "cmd": "test -s tasks/%s/OUT.md" % tid,
+            "at": "2026-01-01T00:00:00Z", "why": None, "stdout": "", "stderr": ""}) + "\n")
+    (q / ".smokin" / "spool" / "inbox" / "0001.json").write_text(json.dumps(
+        {"task": claim_for, "seq": "rTEST:%s:1" % claim_for, "run": "rTEST"}))
+    return q
+
+
+def verdict_pass(q, tid):
+    return json.loads((q / "tasks" / tid / "VERDICT.json").read_text()).get("pass")
+
+
+q = judged_plan("stale-verdict", "T1")
+chk("the planted verdict refutes work that is really done", verdict_pass(q, "T1"), False)
+chk("...and a stale refutation beside a claim reads as refuted",
+    S.Plan(q).state("T1"), "refuted")
+chk("...so the done-command itself would pass right now",
+    subprocess.run("test -s tasks/T1/OUT.md", shell=True, cwd=str(q)).returncode, 0)
+r = run_cli(["tick"], q)
+chk("a stale verdict is re-judged", verdict_pass(q, "T1"), True)
+chk("...and the tick did not halt", r.returncode in (0, 3), True)
+
+# THE CONTROL, and it is the sharp kind: T2 is identical to T1 in every respect
+# except that nothing claimed it this tick. Its verdict would flip too if the fix
+# re-judged everything it could see, so "not re-judged" is a real assertion here
+# and not the absence of one.
+chk("a task with no new claim is not re-judged", verdict_pass(q, "T2"), False)
+chk("...and exactly one re-judgement was recorded",
+    [e.get("task") for e in ledger_events(q, "verdict")], ["T1"])
+
+# THE SYMPTOM, end to end, on a plan where nothing else can be the cause. The
+# two-task fixture above is genuinely STUCK whatever the tick does, because its
+# control task is still refuted on purpose - so the recovery has to be asserted
+# where the stale verdict is the only thing standing in the way.
+q1 = judged_plan("stale-verdict-only", "T1", tids=("T1",))
+chk("one task, done, with a stale refutation: it starts out refuted",
+    S.Plan(q1).state("T1"), "refuted")
+r1 = run_cli(["tick"], q1)
+hasnt("...and after one tick the plan is not reported STUCK", r1.stdout, "the plan is STUCK")
+chk("...the tick exits complete, with no person in the loop", r1.returncode, 0)
+chk("...and the task is verified", S.Plan(q1).state("T1"), "verified")
+
 print()
 if fails:
     print(f"\033[31m{fails} failed\033[0m")

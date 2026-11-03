@@ -1166,6 +1166,14 @@ practice.** That is the honest state and it is stated here rather than in a foot
   `## Done means` command — a second hand, which is principle 8 applied one level down, and which
   `awareness.claimsVsEvidence` already demands in words: *a DONE status is a claim; it is evidence
   only once the task's own done-command has run and that fact was recorded.*
+- **A verdict on disk is not final — it is the answer to the last claim.** The tick re-judges
+  everything it drained or reaped on this pass, whether or not a verdict is already there. It used
+  to skip a task that had one, which made the file a one-way door: `verify-on-stop.sh` runs
+  `verify` over the whole plan on every agent Stop, so a refuting verdict for an unstarted task is
+  ordinary, and once its worker genuinely finished the loop never looked again. The plan read
+  STUCK with the work done, and only a person typing `verify` could clear it. The scope is the
+  claim, not the plan: a task nobody claimed or reaped this tick is not re-run, so the cost is one
+  done-command per claim. (QA sweep 2026-09-22, D18.)
 - The tick writes verified task ids into `.awareness/verified`, which is the file
   `awareness.sh.template` already reads to render `done — verified` distinctly from
   `done — claimed, ungated`.

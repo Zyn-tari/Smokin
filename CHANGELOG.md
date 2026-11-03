@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased — a verdict on disk was a one-way door · 2026-11-03
+
+`verify` re-ran a task's done-command unconditionally. The tick re-ran it only `if ... and not
+plan.verdict(tid)`, so **a verdict already on disk was never refreshed by the loop.** That guard
+looked thrifty and was a trap, because the loop was already scoped to what the tick had drained or
+reaped — it bought nothing except a state the plan could not leave on its own.
+
+`templates/verify-on-stop.sh` runs `smokin verify` over the **whole plan** on every agent Stop, so
+a refuting verdict for a task nobody has started yet is the ordinary case, not an odd one. Once
+that task's worker genuinely finished and emitted its receipt, the tick skipped it, `Plan.state`
+read the stale refutation beside the fresh claim as `refuted`, and `run` reported *"nothing in
+flight and nothing ready — the plan is STUCK"* with the work sitting there done. Only a person
+typing `verify` by hand could clear it. A loop that needs a human to leave a state it entered by
+itself is not a loop. (QA sweep 2026-09-22 §3, D18.)
+
+**The scope is the claim, not the plan.** A task nobody claimed or reaped this tick is still not
+re-run, so the cost is one done-command re-run per claim — not per task, and not per tick.
+
+`tests/test-continuity.py` is **253 checks** (was 242). The new ones plant a refuting verdict
+beside work that is really done and assert the tick clears it with no person in the loop, against
+a control task identical in every respect except that nothing claimed it — whose verdict would
+flip too if the fix re-judged everything it could see. Both halves were probed: restoring the
+guard kills the re-judge checks, and widening the loop to every task kills the control.
+
 ## Unreleased — a set named READ_ONLY that wrote · 2026-09-23
 
 Five of the six commands `bin/smokin` listed in `READ_ONLY` wrote to the plan. All of them reached
