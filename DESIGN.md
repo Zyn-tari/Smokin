@@ -980,6 +980,30 @@ entirely, `--sandbox workspace-write -a never` (SUSPECTED — Codex is **CONFIRM
 **"Zero lines in the tick" is only true once those differences are data.** They are data now.
 They were undocumented per-vendor knowledge before.
 
+#### What this table is, and what it is not
+
+**It is a research record, not a contract.** No code in this repository reads
+`holds_credentials`, `hook_scope`, `global_config`, `approval_flag`, `approval_default`,
+`sandbox_vocabulary`, `wrapper_trap_reliable`, `blocked_reportable`, `fixed_port` or
+`nested_multiplexer`. Not the tick, not `dispatch`, not `doctor`. `doctor` reads `headless`,
+`pane` and `env` and nothing else; `load_runtimes` carries the rest through untouched, the way
+it carries any key it does not know about.
+
+So the paragraph above is true about the *probes* and was overstated about the *tool*. The
+differences being data is what makes them writable down and auditable; it is not yet what keeps
+the tick short, because the tick never consults them. Three of the ten
+(`holds_credentials`, `hook_scope`, `global_config`) are carried in
+[`templates/runtimes.json`](templates/runtimes.json) and are still read by nothing; the other
+seven appear only in the example above.
+
+**The findings stay.** They cost real probe time, several are the only written record that a
+vendor behaves the way it does, and `wrapper_trap_reliable: false` in particular is the finding
+§4e is built on. What changes here is the claim about them: this is what we learned about each
+runtime, held for whoever wires it up. A reader deciding whether to trust a row should read it as
+notes from an investigation, with the confidence labels (CONFIRMED / SUSPECTED) that the prose
+around it gives — not as configuration the tool is honouring behind the scenes.
+(QA sweep 2026-09-22, D21.)
+
 ### 4d · The emission paths
 
 | # | Path | Applies to | Status |

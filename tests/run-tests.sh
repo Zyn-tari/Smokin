@@ -391,6 +391,20 @@ else
   cat "$LAB/readonly.out"
 fi
 
+# THREE PLACES DOCUMENTED THE EXIT CODES AND NONE HAD THEM ALL. `status`
+# returns six; `5` was in no table that named `status` and `2` was in no table
+# at all. The code a healthy plan returns, `3`, was labelled "something is
+# wrong". This harness derives the codes from `bin/smokin` with `ast` rather
+# than holding a list of its own, because a list of its own would be a fourth
+# place to drift.
+if python3 "$ROOT/tests/test-exit-codes-documented.py" > "$LAB/exitcodes.out" 2>&1; then
+  n=$(count_pass "$LAB/exitcodes.out")
+  ok "exit codes documented: $n checks, derived from the source"
+else
+  bad "exit codes documented" "see below"
+  cat "$LAB/exitcodes.out"
+fi
+
 echo
 echo "  $pass passed, $fail failed"
 rm -rf "$LAB"

@@ -222,7 +222,7 @@ verdict  T3  REFUTED
 | `smokin tick <plan>` | one pass: reap · gate · **judge** · dispatch · render. **Safe to run at any time, from anywhere** |
 | `smokin run <plan>` | tick until there is nothing a runtime may do next. Start it and walk away |
 | `smokin wait <plan> --task T1` | block until `T1` settles. What operators were writing a `wait-for-agent.sh` for |
-| `smokin status <plan>` | one line: how many verified, what is ready — and **`1` in the exit code means something is running right now.** The question to ask before you upgrade |
+| `smokin status <plan>` | one line: how many verified, what is ready — and an exit code that answers **“is anything running right now?”** `1` means yes, and `1` is the only code that means do not upgrade. [Every code it returns](#what-smokin-status-returns) |
 | `smokin present <plan>` | print `PROGRESS.md` |
 | `smokin reap <plan> [--close]` | force-reap overdue tasks; `--close` also tidies the pane |
 | `smokin rulings <plan>` | resolve and print the judgement layer, and the ledger it has written |
@@ -232,8 +232,27 @@ verdict  T3  REFUTED
 | `smokin resume <plan>` | clear a halt, after a human has read it |
 | `smokin reset --run <id> <plan>` | retire **that run** — its receipts, verdicts, artefacts, statuses and rulings, and nothing another run owns. An id this plan has no trace of changes nothing and exits 2. `--all` retires every run; bare `reset` refuses. Memory entries are kept; the recalls rendered from them are not |
 
-**Exit codes:** `0` complete · `1` work in flight, tick again · `2` not a plan directory ·
-`3` stuck — nothing running and nothing ready · `4` **halted — a human has to read something**.
+### What `smokin status` returns
+
+**Exit codes belong to a command, not to the tool.** This table is `status`'s, and it is complete
+— every code `status` can return is here. `smokin run` has its own ladder and its own table
+[below](#it-runs-until-it-is-somebody-elses-turn); the codes overlap in value and differ in
+meaning, because `run` has ticked and `status` never does.
+
+| | | |
+|---|---|---|
+| `0` | complete | every task verified, and nothing left for a person |
+| `1` | **work in flight** | something is running, claimed, or being judged. **The only code that means do not upgrade** |
+| `2` | not a plan | the path has neither a `tasks/` directory nor a `TASK.md` |
+| `3` | at rest, not finished | nothing is running. There may be ready work waiting for the next tick, or the plan may be genuinely stuck — `status` does not tick, so it cannot tell you which. **Read the `frontier:` on the line it just printed:** names there are ready work, `—` is a plan that has run out of moves |
+| `4` | halted | an invariant broke, or a ruling said stop. Read it |
+| `5` | waiting on a person | the only work left is somebody's to do, or every task is verified but branches nobody merges |
+
+`3` is the one worth reading twice, because it is weaker than it looks and it used to be labelled
+*“stuck — something is wrong”*. It is not. `status` starts nothing and asks nobody, so it never
+learns whether a ready task would have moved; `3` is simply *not complete, not halted, not in
+flight, and not blocked solely on a person*. A healthy plan with three tasks ready and waiting for
+a tick returns `3` and prints `at rest — safe to update`, and both of those are true at once.
 
 ### The delegation node
 
@@ -273,12 +292,13 @@ probe is trusted to be read-only and nothing verifies that; and an unchanged rea
 ## It runs until it is somebody else's turn
 
 `smokin run` ticks until the work stops being Smokin's to do. Every way that can happen is a
-separate exit code, because your next move is different in each:
+separate exit code, because your next move is different in each. **This table is `run`'s** —
+`status` answers a different question and has [its own](#what-smokin-status-returns):
 
 | | | |
 |---|---|---|
 | `0` | complete | every task verified |
-| `3` | stuck | nothing running, nothing ready. Something is wrong |
+| `3` | stuck | nothing running, nothing ready. Something is wrong — and here that is a real finding, because `run` ticked until nothing moved before it said so |
 | `4` | halted | an invariant broke, or a ruling said stop. Read it |
 | `5` | waiting on a person | only with `--no-wait`. **Nothing is wrong** — a person's task, an open question, or verified branches that no integration task merges |
 

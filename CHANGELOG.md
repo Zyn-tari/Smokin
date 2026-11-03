@@ -1,5 +1,45 @@
 # Changelog
 
+## Unreleased — the exit codes and the capability table say what is true · 2026-11-03
+
+**Documentation only. No exit code changed its value or its meaning**, and nothing was deleted.
+
+`smokin status` returns six codes. They were documented in four places and no place had them all:
+the commands table gave one, the paragraph under it gave five and was headed by no command at all,
+the `run` table gave four and was headed as `run`'s, and this file's update policy gave five.
+**`5` appeared in nothing that named `status`, and `2` appeared in no table anywhere.** Worse, the
+code a healthy plan actually returns was labelled a fault — `3` read *"stuck — nothing running
+and nothing ready. Something is wrong"*, while `smokin status ~/plans/qa-open-ends` printed
+`3/9 verified · frontier: T4, T5, T9 · at rest — safe to update` and exited 3. Three tasks ready,
+nothing wrong, and the exit code said otherwise.
+
+Now there is **one table, in one place** — README, *What `smokin status` returns* — carrying all
+six. `run`'s table stays and now says it is `run`'s, because the two ladders overlap in value and
+differ in meaning: `run` has ticked before it answers and `status` never does, which is exactly why
+its `3` is the weaker claim. `3` is relabelled *"at rest, not finished"* and points the reader at
+the `frontier:` on the line it just printed, which is where the real answer is. The update policy
+in this file no longer keeps a list of its own; two lists of one ladder is how a ladder goes wrong
+in one place only. (QA sweep 2026-09-22 F2, D22.)
+
+**The runtime capability table in DESIGN §4c is a research record, not a contract.**
+`holds_credentials`, `hook_scope`, `global_config`, `approval_flag`, `approval_default`,
+`sandbox_vocabulary`, `wrapper_trap_reliable`, `blocked_reportable`, `fixed_port` and
+`nested_multiplexer` were presented as probe-discovered and load-bearing. They are
+probe-discovered. **No code reads any of them** — `doctor` reads `headless`, `pane` and `env`;
+`load_runtimes` carries the rest through untouched. Three of the ten are carried in
+`templates/runtimes.json` and are still read by nothing. Every finding stays, including
+`wrapper_trap_reliable: false`, which §4e is built on; what changed is the claim about them.
+(D21.)
+
+New harness `tests/test-exit-codes-documented.py`, 19 checks, registered in `tests/run-tests.sh`.
+It **derives** the codes from `bin/smokin` with `ast` instead of holding a list of its own, since a
+list of its own would be a fifth place to drift; it also walks the returned expression rather than
+its top level, because the live code returns `5 if unintegrated_branches(plan) else 0` — one
+statement, two codes. Six mutants: a new reachable code documented nowhere, the `5` row deleted,
+the false label restored, the demotion reworded back into a claim, and two findings deleted — all
+killed; plus a silent control that adds unrelated prose to both README and DESIGN and must not
+fire, which it does not.
+
 ## Unreleased — a verdict on disk was a one-way door · 2026-11-03
 
 `verify` re-ran a task's done-command unconditionally. The tick re-ran it only `if ... and not
@@ -660,9 +700,11 @@ git pull                 # then update
 
 Exit **`1` is the only one that means do not update** — something is running right now. Wait
 for it, or `smokin reap <plan>` first and let the reaper close the dispatches out properly.
-Every other code is a plan at rest and safe to upgrade on: `0` complete, `3` idle (stuck, or
-ready and waiting for a tick), `4` halted, `5` waiting on a person. The command prints which
-in words, so you do not have to hold the ladder in your head.
+Every other code is a plan at rest and safe to upgrade on, including `2`, which means you
+pointed it at something that is not a plan. The command prints which in words, so you do not
+have to hold the ladder in your head — and the codes themselves live in **one table**, in
+README under *What `smokin status` returns*, not in this file. This policy used to keep its own
+list beside that one; two lists of the same ladder is how a ladder goes wrong in one place only.
 
 `_RULINGS.toml` and `_INVARIANTS.toml` are read at every tick. If a version changes what
 they accept, an in-flight plan halts loudly rather than running on a half-understood
