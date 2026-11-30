@@ -21,6 +21,14 @@ do everything except the work, and a worker that could not and a worker that did
   RECEIPT.json as tool + target — never the payload. `[]` means nothing was refused; no key means
   the runtime cannot say.
 
+**The pane worker's permission mode is declared, not inherited.** Claude Code 2.1.284 made a session
+with no `--permission-mode` start in auto mode — re-measured on 2.1.332 — and the pane row passed
+none, so pane workers had run under auto mode's classifier and headless workers in `acceptEdits`,
+with the dispatch record silent on both. The pane row now says `--permission-mode auto` explicitly
+(what panes had actually run in, so nothing running changes), the row names `permission_flag`, and
+every dispatch record carries `permission_mode`, read out of the command that was sent.
+`tests/test-pane-permission-mode.py` — 18 checks; six mutants killed, silent control passes.
+
 `tests/test-dispatch-add-dir.py` — 30 checks including an end-to-end run through `smokin-run` and
 `smokin-emit`; seven mutants, each killed by the check aimed at it, and a silent control.
 

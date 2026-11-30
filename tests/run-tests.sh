@@ -417,6 +417,17 @@ else
   cat "$LAB/adddir.out"
 fi
 
+# TWO PERMISSION REGIMES, ONE UNDOCUMENTED. Since Claude Code 2.1.284 a session
+# with no --permission-mode starts in auto mode; the pane row passed none, the
+# headless row passed acceptEdits, and the dispatch record named neither.
+if python3 "$ROOT/tests/test-pane-permission-mode.py" > "$LAB/permmode.out" 2>&1; then
+  n=$(count_pass "$LAB/permmode.out")
+  ok "permission mode declared and recorded: $n checks"
+else
+  bad "permission mode declared and recorded" "see below"
+  cat "$LAB/permmode.out"
+fi
+
 echo
 echo "  $pass passed, $fail failed"
 rm -rf "$LAB"

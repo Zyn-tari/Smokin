@@ -1302,6 +1302,7 @@ def launch(plan: Plan, t: Task, rts: dict, dry=False):
         # QUOTED, unlike the two SMOKIN_* assignments beside them, which this
         # file has always written bare. These values come from a runtimes row
         # rather than from this file, and a row is edited by hand in the field.
+        rec["permission_mode"] = permission_mode(row, inner)
         renv_prefix = "".join(f"{k}={shlex.quote(v)} " for k, v in sorted(renv.items()))
         cmd = (f"{renv_prefix}SMOKIN_PLAN={plan.root} SMOKIN_EMIT={HERE/'smokin-emit'} "
                f"bash {wrapper} {t.id} -- {inner}")
@@ -1362,6 +1363,7 @@ def launch(plan: Plan, t: Task, rts: dict, dry=False):
     head = row.get("headless")
     if not head:
         return decision, "no-headless-mode"
+    rec["permission_mode"] = permission_mode(row, head)
     (plan.priv / "dispatch" / f"{t.id}.json").write_text(json.dumps(rec, indent=1) + "\n")
     # The persona flag goes BEFORE the dispatch line, which is always last.
     argv = (["bash", wrapper, t.id, "--"] + head.split()
@@ -1538,6 +1540,37 @@ def task_dirs(plan: "Plan", t: "Task"):
         if not any(k == d or k in d.parents for k in kept):
             kept.append(d)
     return [str(d) for d in kept], notes
+
+
+def permission_mode(row: dict, command: str):
+    """{"mode", "source"}: the permission mode a worker was started in, read from
+    the command that was actually sent — never from a second copy of it.
+
+    WHY IT IS RECORDED AT ALL. Claude Code 2.1.284 made an interactive session
+    with no `--permission-mode` start in AUTO MODE, on every plan and provider —
+    measured again on 2.1.332 (cc-332-alignment T1: the footer read "auto mode
+    on" with no setting anywhere asking for it). Smokin's pane row passed no
+    mode, so since 2.1.284 every pane worker had been running under auto mode's
+    safety classifier while every headless worker ran in `acceptEdits`, and the
+    dispatch record said neither. Two permission regimes, one undocumented.
+
+    THE FLAG'S NAME COMES FROM THE ROW (`permission_flag`), like every other
+    vendor flag, and the mode is read out of the command string itself. A
+    separate "the mode is X" key would be a second place to say it, and the day
+    someone edits the command and not the key, the record would describe a
+    worker that never ran.
+    """
+    tmpl = (row or {}).get("permission_flag")
+    if not tmpl or "{MODE}" not in tmpl:
+        return {"mode": None,
+                "source": "this runtime row does not say how a permission mode is passed"}
+    rx = re.escape(tmpl).replace(re.escape("{MODE}"), r"(\S+)")
+    m = re.search(r"(?:^|\s)" + rx + r"(?:\s|$)", command or "")
+    if not m:
+        return {"mode": None,
+                "source": "none passed — the runtime's own default applies (Claude Code "
+                          "2.1.284 and later: auto mode)"}
+    return {"mode": m.group(1).strip("'\""), "source": "the command this dispatch sent"}
 
 
 def dir_argv(row: dict, dirs):

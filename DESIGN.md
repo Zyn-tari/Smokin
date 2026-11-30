@@ -577,6 +577,16 @@ applied.
 > `--add-dir` takes several values and swallowed the dispatch line without it (measured: exit 1).
 > The dispatch record's `add_dirs` says what was granted, what was owned, and why anything owned
 > was not granted.
+>
+> **The pane worker's permission mode is declared, not inherited** (also 2026-11-30). Claude Code
+> 2.1.284 made a session with no `--permission-mode` start in auto mode, on every plan and
+> provider; re-measured on 2.1.332. The pane row passed none, so since 2.1.284 pane workers ran
+> under auto mode's classifier while headless workers ran in `acceptEdits`, and nothing said so. The
+> pane row now passes `--permission-mode auto` — what panes had actually been running in, so no
+> running plan changes; `acceptEdits` would stop an unattended pane at every shell command, and
+> `bypassPermissions` refuses root and widens a worker's reach without a decision. The dispatch
+> record's `permission_mode` is read out of the command actually sent, using the row's
+> `permission_flag` to know what to look for — never from a second copy of the mode.
 
 ---
 

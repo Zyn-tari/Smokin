@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""A pane worker's permission mode is declared, not inherited — and recorded.
+
+THE DRIFT. Claude Code 2.1.284 changed interactive sessions with no
+`--permission-mode` to start in AUTO MODE, on every plan and provider.
+Re-measured on 2.1.332 (cc-332-alignment T1): the footer read "auto mode on"
+with nothing in any settings file asking for it. Smokin's pane row passed no
+mode, so from 2.1.284 every pane worker ran under auto mode's classifier while
+every headless worker ran in `acceptEdits` — two permission regimes, and the
+dispatch record named neither.
+
+What is under test, each against a control:
+
+  1 · reading   `permission_mode` reads the mode out of the command that was
+                SENT, using the row's `permission_flag` to know what to look
+                for; it says so plainly when the row cannot say, or passed none.
+  2 · recording both dispatch paths write it into the dispatch record, before
+                the launch, like every other field there.
+  3 · shipping  the shipped claude pane row declares a mode, it is not
+                `bypassPermissions`, and the headless row still reads as
+                `acceptEdits` — the table read at run time, not restated.
+
+    python3 tests/test-pane-permission-mode.py
+"""
+import importlib.machinery
+import importlib.util
+import json
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SMOKIN = ROOT / "bin" / "smokin"
+TEMPLATE = ROOT / "templates" / "runtimes.json"
+LAB = Path(tempfile.mkdtemp(prefix="smokin-permmode."))
+fails = 0
+
+spec = importlib.util.spec_from_loader(
+    "smokinmod", importlib.machinery.SourceFileLoader("smokinmod", str(SMOKIN)))
+S = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(S)
+FLAG = "--permission-mode {MODE}"
+
+
+def chk(label, got, want):
+    global fails
+    if got == want:
+        print(f"  \033[32mPASS\033[0m  {label}")
+    else:
+        fails += 1
+        print(f"  \033[31mFAIL\033[0m  {label} — want {want!r}, got {got!r}")
+
+
+print("=== 1 · the mode is read from the command that was sent ===")
+pm = S.permission_mode
+chk("a declared mode is read", pm({"permission_flag": FLAG},
+    "claude --permission-mode auto --model x 'line'")["mode"], "auto")
+chk("...wherever it sits in the command", pm({"permission_flag": FLAG},
+    "claude -p --output-format json --permission-mode acceptEdits")["mode"], "acceptEdits")
+none = pm({"permission_flag": FLAG}, "claude --model x 'line'")
+chk("CONTROL: a command that passes none reads as None...", none["mode"], None)
+chk("...and says the runtime's own default applies", "own default" in none["source"], True)
+cant = pm({}, "claude --permission-mode auto 'line'")
+chk("CONTROL: a row with no permission_flag cannot say, and says that",
+    (cant["mode"], "does not say how" in cant["source"]), (None, True))
+chk("a look-alike flag is not read as the flag",
+    pm({"permission_flag": FLAG}, "claude --permission-modes auto")["mode"], None)
+
+
+print("\n=== 2 · both dispatch paths record it, before the launch ===")
+
+
+def task_md(watch):
+    return "\n".join([
+        "# T1 — fixture", "", "**Status:** NOT STARTED", "**Owner:** worker-T1",
+        "**Blocked by:** — · **Blocks:** —", "**Dispatch:** pane · **Runtime:** `demo`",
+        f"**Budget:** 60 · **Interrupt:** no · **Watch:** {watch}",
+        "", "## What you own", "`tasks/T1/`", "", "## Steps", "1. work",
+        "", "## Done means", "```", "test -s tasks/T1/FINDINGS.md", "```",
+        "", "## Do NOT", "- Do NOT stray."]) + "\n"
+
+
+def dispatch(name, row, watch):
+    p = LAB / name
+    shutil.rmtree(p, ignore_errors=True)
+    (p / ".smokin" / "dispatch").mkdir(parents=True)
+    (p / "tasks" / "T1").mkdir(parents=True)
+    (p / "tasks" / "T1" / "TASK.md").write_text(task_md(watch))
+    (p / "PLAN.md").write_text("# plan\n\n| ID | Task | Blocked by |\n|---|---|---|\n| T1 | x | — |\n")
+    (p / ".smokin" / "runtimes.json").write_text(json.dumps({"demo": row}))
+    cap = {}
+
+    class FakePopen:
+        def __init__(self, argv, **kw):
+            cap["argv"] = list(argv); self.pid = 4242
+    real_sh, real_pane, real_popen = S.sh, S.herdr_pane, S.subprocess.Popen
+    S.sh = lambda argv, timeout=20: (cap.__setitem__("argv", list(argv)),
+                                     type("R", (), {"returncode": 0})())[1]
+    S.herdr_pane = lambda plan, t: {"pane": "wSTUB:pZ", "tab": "tZ", "workspace": "w9"}
+    S.subprocess.Popen = FakePopen
+    try:
+        plan = S.Plan(p)
+        S.launch(plan, plan.tasks["T1"], S.runtimes(plan))
+    finally:
+        S.sh, S.herdr_pane, S.subprocess.Popen = real_sh, real_pane, real_popen
+    rec = json.loads((p / ".smokin" / "dispatch" / "T1.json").read_text())
+    return rec, cap.get("argv") or []
+
+
+ROW = {"headless": "bash w.sh --permission-mode acceptEdits",
+       "pane": "bash w.sh --permission-mode auto {LINE}", "permission_flag": FLAG}
+rec, argv = dispatch("pane", ROW, "yes")
+chk("the fixture really took the pane path", rec.get("dispatch"), "pane")
+chk("a pane dispatch records the mode it sent", (rec.get("permission_mode") or {}).get("mode"), "auto")
+chk("...and the command really carries it", "--permission-mode auto" in (argv[-1] if argv else ""), True)
+rec, argv = dispatch("headless", ROW, "no")
+chk("the fixture really took the headless path", rec.get("dispatch") != "pane", True)
+chk("a headless dispatch records the mode it sent",
+    (rec.get("permission_mode") or {}).get("mode"), "acceptEdits")
+rec, _ = dispatch("pane-none", {"headless": "bash w.sh", "pane": "bash w.sh {LINE}",
+                                "permission_flag": FLAG}, "yes")
+chk("SILENT CONTROL: a pane row passing no mode records None, not a guess",
+    (rec.get("permission_mode") or {}).get("mode"), None)
+
+
+print("\n=== 3 · the shipped table, read rather than restated ===")
+tpl = json.loads(TEMPLATE.read_text())["claude"]
+pane_mode = pm(tpl, tpl["pane"])["mode"]
+chk("the claude row says how a mode is passed", tpl.get("permission_flag"), FLAG)
+chk("the claude pane row declares a mode", pane_mode is not None, True)
+chk("...and it is not bypassPermissions", pane_mode != "bypassPermissions", True)
+chk("...it is auto, what panes have run in since 2.1.284", pane_mode, "auto")
+chk("the headless row still reads as acceptEdits", pm(tpl, tpl["headless"])["mode"], "acceptEdits")
+chk("the row's note says why", "2.1.284" in (tpl.get("permission_note") or ""), True)
+
+print(f"\n{'ALL PASS' if not fails else str(fails) + ' FAILED'}  ({LAB})")
+if not fails:
+    shutil.rmtree(LAB, ignore_errors=True)
+sys.exit(1 if fails else 0)

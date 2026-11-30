@@ -78,10 +78,12 @@
   "claude": {
     "headless": "claude -p --permission-mode acceptEdits --output-format json",
     "judge": "claude -p --permission-mode acceptEdits --model {MODEL}",
-    "pane": "claude {MODEL_FLAG} {EFFORT_FLAG} {LINE}",
+    "pane": "claude --permission-mode auto {MODEL_FLAG} {EFFORT_FLAG} {LINE}",
     "model_flag": "--model {MODEL}",
     "effort_flag": "--effort {EFFORT}",
     "dir_flag": "--add-dir {DIR}",
+    "permission_flag": "--permission-mode {MODE}",
+    "permission_note": "DECLARED, NOT INHERITED (cc-332-alignment T3). Since Claude Code 2.1.284 an interactive session with no --permission-mode starts in AUTO MODE on every plan and provider (re-measured on 2.1.332: the footer read 'auto mode on' with no setting asking for it). The pane row passed none, so pane workers had been running under auto mode's classifier while headless workers ran in acceptEdits, and nothing recorded which. The pane row now says auto explicitly: it is what panes have actually run in since 2.1.284, so declaring it changes no running plan, and acceptEdits would stop an unattended pane at every shell command. bypassPermissions is deliberately not used: it refuses to run as root and widens what a worker may do without anyone deciding that. The dispatch record's permission_mode is read out of the command actually sent, using permission_flag to know what to look for.",
     "holds_credentials": false,
     "hook_scope": "project-and-global",
     "env": {
