@@ -254,6 +254,13 @@ or inherited one — no vendor parsing at all, and the direct measurement of the
 incident was a pane being opened. It lands on `STATUS.json` as `panes` and in `PROGRESS.md` under
 "What this run cost in panes".
 
+> **A route to pane tokens that does not sell principle 14** (noted 2026-11-30, not built). Claude
+> Code 2.1.331 added `gen_ai.usage.*`, `gen_ai.response.model` and `gen_ai.operation.name` to its
+> `claude_code.llm_request` OpenTelemetry spans. A worker that EXPORTS its own usage to a collector
+> the operator runs is the vendor publishing numbers, not this design reading a vendor directory —
+> the same line `usage` already walks on the headless path. It needs a collector and an
+> `OTEL_*` environment per pane, which is why it is a note and not a feature.
+
 **What is deliberately not built.** No reuse across runs (`smokin reset` unlinks the dispatch
 records, and that stays the way the history is cleared). No reuse for `inproc`, which is already
 fresh per process and has nothing to save. No pane pooling, no idle timeout, no reaping of an

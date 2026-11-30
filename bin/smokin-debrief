@@ -209,6 +209,10 @@ def main() -> int:
     if not tpath:
         return 0
     transcript = Path(tpath).expanduser()
+    # KEPT, NOT RETIRED. Claude Code 2.1.331 made SubagentStop wait for the
+    # transcript's last reply before firing, which closes this race for
+    # subagents — on 2.1.331 and later. A terminal worker's Stop was not part of
+    # that fix, and an older CLI has neither, so the wait stays for both.
     for _ in range(10):                             # the file may still be flushing
         if transcript.is_file():
             break

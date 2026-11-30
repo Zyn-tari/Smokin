@@ -439,6 +439,17 @@ else
   cat "$LAB/modelrb.out"
 fi
 
+# A VERDICT TAKEN WITH WORK STILL RUNNING. The Stop hook threw its payload
+# away; the payload lists background tasks that are still running (captured on
+# 2.1.332), and a verdict taken then may judge work that has not landed.
+if python3 "$ROOT/tests/test-stop-hook-background.py" > "$LAB/stophook.out" 2>&1; then
+  n=$(count_pass "$LAB/stophook.out")
+  ok "stop hook reads its payload: $n checks"
+else
+  bad "stop hook reads its payload" "see below"
+  cat "$LAB/stophook.out"
+fi
+
 echo
 echo "  $pass passed, $fail failed"
 rm -rf "$LAB"

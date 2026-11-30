@@ -38,6 +38,17 @@ id, by family for an alias. A mismatch writes a `model-mismatch` ledger line and
 records `pane-not-instrumented` instead of echoing the request.
 `tests/test-model-readback.py` — 22 checks; six mutants killed, silent control passes.
 
+**The Stop hook says when a verdict was taken with work still running.** Captured on 2.1.332: a Stop
+that fires while a background command runs carries `background_tasks: [{"type": "shell", "status":
+"running", ...}]`. `verify-on-stop.sh` now reads the payload it used to discard and adds *"Taken with
+background work 1 still running: shell — its result may not be in this verdict yet."* `monitor`
+(2.1.329) counts too. It still never blocks and always exits 0.
+`smokin-debrief`'s transcript wait is kept, with a note that SubagentStop waits for the last reply
+from 2.1.331 and a terminal worker's Stop does not. The claude row's env note now names
+`CLAUDE_CODE_FORK_SUBAGENT=0`'s 10-minute `-p` background ceiling and
+`CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES`; DESIGN §2a notes OpenTelemetry spans as a route to pane
+tokens. `tests/test-stop-hook-background.py` — mutation-probed with a silent control.
+
 `tests/test-dispatch-add-dir.py` — 30 checks including an end-to-end run through `smokin-run` and
 `smokin-emit`; seven mutants, each killed by the check aimed at it, and a silent control.
 

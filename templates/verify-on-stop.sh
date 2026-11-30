@@ -32,9 +32,39 @@ set -uo pipefail
 [ "${SMOKIN_VERIFY_ON_STOP:-1}" = "0" ] && exit 0
 command -v smokin >/dev/null 2>&1 || exit 0
 
-# Consume stdin so the caller never blocks on a full pipe, even though we do not
-# need the payload. A hook that stalls the session is the failure above.
+# Consume stdin so the caller never blocks on a full pipe. A hook that stalls the
+# session is the failure above. The first megabyte is kept: it is the payload.
+payload="$(head -c 1048576 2>/dev/null || true)"
 cat >/dev/null 2>&1 || true
+
+# WAS ANYTHING STILL RUNNING? Captured on Claude Code 2.1.332 (cc-332-alignment
+# T5): a Stop fired while a background command ran carries
+#   "background_tasks": [{"id": ..., "type": "shell", "status": "running",
+#                         "description": ..., "command": "sleep 45"}]
+# and the next Stop, after it finished, carries []. A verdict taken while a
+# worker's background build or watcher is still going may be judging work that
+# has not landed yet, and the message has to say so. `monitor` is a second type
+# since 2.1.329 (a Monitor's script used to be listed as `shell`); both count.
+# Read only if python3 is there; without it the hook says what it said before.
+bg=""
+if [ -n "$payload" ] && command -v python3 >/dev/null 2>&1; then
+  bg="$(SMOKIN_STOP_PAYLOAD="$payload" python3 - 2>/dev/null <<'PY'
+import json, os
+try:
+    tasks = json.loads(os.environ["SMOKIN_STOP_PAYLOAD"]).get("background_tasks") or []
+except Exception:
+    tasks = []
+kinds = []
+for b in tasks if isinstance(tasks, list) else []:
+    if isinstance(b, dict) and b.get("status", "running") == "running":
+        kinds.append(str(b.get("type") or "task"))
+    elif isinstance(b, str):
+        kinds.append(b)
+if kinds:
+    print(f"{len(kinds)} still running: {', '.join(sorted(set(kinds)))}")
+PY
+)" || bg=""
+fi
 
 # ── find something to verify ────────────────────────────────────────────────
 # A lone TASK.md counts. That is the whole point of dropping the precondition:
@@ -78,12 +108,17 @@ tally="$(printf '%s\n' "$out" | grep -m1 'verified' || true)"
 # it must not be able to break out of the JSON string it is being put inside.
 clean() { printf '%s' "$1" | tr -cd 'A-Za-z0-9 ,.:_/·—-' | cut -c1-300; }
 
+# Said once, after the verdict, so a reader cannot take the verdict for the
+# whole story. It is a caveat, not a block: the hook still never blocks.
+caveat=""
+[ -n "$bg" ] && caveat=" Taken with background work $(clean "$bg") — its result may not be in this verdict yet."
+
 if [ "${refuted:-0}" -gt 0 ]; then
   names="$(printf '%s\n' "$out" | awk '/REFUTED/{printf "%s ", $2}')"
-  printf '{"systemMessage":"⚠ smokin verify: %s REFUTED — %s. The claim of done did not survive re-running the task'"'"'s own done-command."}\n' \
-    "$(clean "$refuted")" "$(clean "$names")"
+  printf '{"systemMessage":"⚠ smokin verify: %s REFUTED — %s. The claim of done did not survive re-running the task'"'"'s own done-command.%s"}\n' \
+    "$(clean "$refuted")" "$(clean "$names")" "$caveat"
 else
-  printf '{"systemMessage":"smokin verify: %s"}\n' "$(clean "$tally")"
+  printf '{"systemMessage":"smokin verify: %s%s"}\n' "$(clean "$tally")" "$caveat"
 fi
 exit 0
 
