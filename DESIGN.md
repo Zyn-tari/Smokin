@@ -596,6 +596,26 @@ applied.
 > `dir_note`: a same-line disclaimer drops the owned path beside it, and the grant bounds the file
 > tools only (T8 saw a Bash redirect into an ungranted directory run).
 >
+> **Then the prose went entirely (D31, T12).** A fresh re-check bypassed every rule T10 added one
+> keystroke away — a blank line after *"Do NOT touch:"*, bold, *"hands-off"*, *"belongs to T3"*, a
+> curly apostrophe — and wrote through a symlinked folder inside a repository with the real CLI.
+> Deriving write permission from prose was the defect, not any one rule. **A headless worker is now
+> granted its declared `**Worktree:**` and nothing else.** It is resolved plan-relative (the
+> calibration copy now resolves it the same way; it used the runner's cwd), and after `realpath`
+> it must be an existing directory that is a git work-tree **root** itself — a `.git` git would
+> recognise, no walking up to an ancestor — and not the plan, `/` or `$HOME`. `none`, a path with
+> prose after it, a worktree not created yet, a symlink into the plan or out of every repository:
+> nothing granted, and `add_dirs.notes` says exactly why. A task with no worktree has its edits
+> outside the plan refused, loudly — the receipt's `permission_denials` shows it — where an
+> over-grant was silent. Grillin's template already says *"You may WRITE only inside your worktree
+> and this task folder"*, so a contract that follows it loses nothing.
+>
+> **Not solved, and named:** a symlink *inside* the granted worktree reaches its target — the grant
+> is a directory, and the CLI follows what is in it; the calibration `CLAUDE.md` is copied into
+> that worktree, which is a real checkout (it refuses to overwrite a file it did not write); the
+> grant bounds the file tools, not Bash; and a plan must never name a deployed checkout as a
+> worktree — no runtime test can tell a deployed checkout from a scratch one.
+>
 > **The pane worker's permission mode is declared, not inherited** (also 2026-11-30). Claude Code
 > 2.1.284 made a session with no `--permission-mode` start in auto mode, on every plan and
 > provider; re-measured on 2.1.332. The pane row passed none, so since 2.1.284 pane workers ran
@@ -605,6 +625,16 @@ applied.
 > `bypassPermissions` refuses root and widens a worker's reach without a decision. The dispatch
 > record's `permission_mode` is read out of the command actually sent, using the row's
 > `permission_flag` to know what to look for — never from a second copy of the mode.
+>
+> **Read the way the CLI reads it** (T10, then T12 after the re-check measured four more cases
+> against the CLI's own Stop payload). The headless record reads the whole launched argv — persona,
+> model, effort and dir flags included — not the row's `headless` string; a pane reads the composed
+> command, not its template. The last occurrence wins, `--flag=value` counts, a row's
+> `permission_overrides` forces its mode, reading stops at `--`, a token holding whitespace is a
+> value and never a flag, and the token after any flag in the row's `value_flags` is that flag's
+> value whatever it looks like (`--append-system-prompt --dangerously-skip-permissions` ran in
+> acceptEdits). Only required-value flags need listing: the CLI never takes a `-`-token as an
+> optional or variadic value.
 
 ---
 
@@ -810,7 +840,10 @@ that actually exist: a single-line JSON envelope, a terminal NDJSON event, and p
 events that must be summed. A third descriptor, `denials_from` (2026-11-30), reads what the runtime
 refused the worker — Claude's envelope carries `permission_denials`, and a refused Edit is invisible
 everywhere else. The receipt keeps **tool and target only**, never the payload (an Edit's
-`new_string` may be anything), and keeps the same absent-versus-zero rule as cost: `[]` is "nothing
+`new_string` may be anything). A target is a path (a string, capped, no `?query`), a URL's
+scheme and host, or for anything else — a command, a pattern, an MCP query — the field's name and
+length and not one word of it: the re-check found the first word of a command can be the secret
+(`API_KEY=sk-… curl`). It keeps the same absent-versus-zero rule as cost: `[]` is "nothing
 was refused", no key is "this runtime cannot say". A fourth, `model_from`, reads **which model answered**: the envelope has no
 top-level model field, and the model is a key of `modelUsage` — ranked by output tokens, because a
 side request on a smaller model adds a second key. The receipt's `model` compares it with what

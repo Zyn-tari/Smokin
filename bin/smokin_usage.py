@@ -37,6 +37,7 @@ indistinguishable from here and neither is a defect worth a log line.
 import json
 import re
 import math
+import urllib.parse
 
 # Only lines that look like a JSON object are worth a parse attempt. The
 # transcript is mostly agent prose, and json.loads on every line of a large
@@ -232,28 +233,54 @@ def usage_from(text: str, row: dict):
     return out or None
 
 
-# The fields of a refused call's input that say WHAT it was aimed at. Never the
-# rest: an Edit's `old_string`/`new_string` and a Write's `content` are the
-# worker's payload, which may be large and may be a secret, and a receipt is
-# read by anyone who can read the plan.
-_DENIAL_TARGET_KEYS = ("file_path", "notebook_path", "path", "command", "url", "pattern")
+# The fields of a refused call's input that say WHAT it was aimed at, in the order
+# they are looked for. Never the rest: an Edit's `old_string`/`new_string` and a
+# Write's `content` are the worker's payload, which may be large and may be a
+# secret, and a receipt is read by anyone who can read the plan.
+_DENIAL_PATH_KEYS = ("file_path", "notebook_path", "path")
+_DENIAL_URL_KEYS = ("url",)
+# FIELDS THAT ARE THEIR OWN PAYLOAD: recorded as the field's name and length,
+# never a word of them. T10 kept a command's first word, and the re-check (T8,
+# cc-332-alignment) showed the first word can BE the secret:
+# `API_KEY=sk-SECRET-0123 curl …`, `PGPASSWORD='…'`, `cat>.env<<<…`. A Grep
+# pattern or an MCP tool's `query` or `sql` is the same shape.
+_DENIAL_OPAQUE_KEYS = ("command", "pattern", "query", "sql", "script", "code", "prompt")
+_DENIAL_TARGET_KEYS = _DENIAL_PATH_KEYS + _DENIAL_URL_KEYS + _DENIAL_OPAQUE_KEYS
+_DENIAL_TOOL_CAP = 64
 
 
-def _denial_target(key: str, val: str):
+def _size(val):
+    """A length that never needs the value printed: a string's characters, else its JSON's."""
+    if isinstance(val, str):
+        return len(val)
+    try:
+        return len(json.dumps(val, default=str))
+    except (TypeError, ValueError):
+        return len(repr(val))
+
+
+def _denial_target(key: str, val):
     """What a refused call was aimed at, without what it carried.
 
-    A COMMAND IS ITS OWN PAYLOAD. T8 (cc-332-alignment) showed the first version
-    recording a refused Bash heredoc whole — `cat > /repo/.env <<'EOF'\nAPI_KEY=…`
-    — because for Bash the `command` field IS the content. So a command is kept as
-    its first word and its length, and a URL without its query string or
-    fragment, where tokens travel. A path is a path and is kept.
+    - a PATH is kept, capped at 200, only if it is a string, and without any
+      `?query` or `#fragment` — an MCP tool's `path` can be `/v1?token=…`;
+    - a URL keeps its scheme and host only. Userinfo (`https://user:SECRET@…`),
+      a token in the path and a `data:` body all go;
+    - anything else is `field (N chars)`.
     """
-    if key == "command":
-        words = val.split()
-        return f"{words[0][:60] if words else ''} … ({len(val)} chars)"
-    if key == "url":
-        return val.split("#", 1)[0].split("?", 1)[0][:200]
-    return val[:200]
+    if key in _DENIAL_PATH_KEYS:
+        if not isinstance(val, str):
+            return f"{key} (not a string, {_size(val)} chars)"
+        return val.split("?", 1)[0].split("#", 1)[0][:200]
+    if key in _DENIAL_URL_KEYS and isinstance(val, str):
+        try:
+            u = urllib.parse.urlsplit(val.strip())
+            host = u.hostname or ""
+        except ValueError:
+            u, host = None, ""
+        if u is not None and re.fullmatch(r"[A-Za-z][A-Za-z0-9+.-]{0,15}", u.scheme or ""):
+            return f"{u.scheme.lower()}://{host[:100]}" if host else f"{u.scheme.lower()}:"
+    return f"{key} ({_size(val)} chars)"
 
 
 def denials_from(text: str, row: dict):
@@ -285,8 +312,9 @@ def denials_from(text: str, row: dict):
             continue
         inp = d.get("tool_input") if isinstance(d.get("tool_input"), dict) else {}
         key = next((k for k in _DENIAL_TARGET_KEYS if inp.get(k)), None)
-        out.append({"tool": str(d.get("tool_name") or "?"),
-                    "target": _denial_target(key, str(inp[key])) if key else None})
+        # CAPPED: the re-check passed a 100,000-character tool name through whole.
+        out.append({"tool": str(d.get("tool_name") or "?")[:_DENIAL_TOOL_CAP],
+                    "target": _denial_target(key, inp[key]) if key else None})
     return out
 
 
@@ -349,14 +377,19 @@ def model_check(requested, observed):
     if not requested:
         out["note"] = "no model was requested; the runtime chose"
         return out
-    if requested.strip().lower() in ("default", "opusplan"):
-        # NEITHER NAMES A MODEL. `default` is whatever the account's default is
+    req = _bare(requested)
+    if req in ("default", "opusplan", "best"):
+        # NONE OF THEM NAMES A MODEL. `default` is whatever the account's default is
         # today — the step-down D26 cares about is invisible without knowing that
         # — and `opusplan` runs Opus in plan mode and Sonnet otherwise, so a
-        # Sonnet answer is the alias working. T8 found both always flagged.
+        # Sonnet answer is the alias working. T8 found both always flagged. `best`
+        # is whichever model is most capable on the account; the re-check found it
+        # always flagged, and `opusplan[1m]` too, until the suffix was stripped first.
         out["note"] = f"{requested!r} names no single model, so nothing can be compared"
         return out
-    if re.search(r"\d", requested):
+    # ON THE BARE NAME: the `1` in `opus[1m]` made an alias read as an exact id,
+    # so `opus[1m]` answered by `claude-opus-5-5` was a mismatch (re-check R1).
+    if re.search(r"\d", req):
         out["match"] = _bare(observed[0]) == _bare(requested)
         if not out["match"] and any(_bare(o) == _bare(requested) for o in observed):
             out["note"] = "the requested model answered, but not most of the turn"

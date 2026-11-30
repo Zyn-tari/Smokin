@@ -77,13 +77,32 @@ chk("N5: a row-declared override is recorded as the mode it forces",
 chk("N5: 'none passed' no longer asserts auto mode as fact",
     "unless settings set" in pm(R, "claude 'x'")["source"], True)
 
+# THE RE-CHECK'S FOUR (T8/RECHECK.md, N5), each measured against the CLI's own
+# Stop payload: the CLI ran acceptEdits every time, and T10 recorded otherwise.
+VF = dict(R, value_flags=["--append-system-prompt", "--model"])
+H = "claude -p --permission-mode acceptEdits "
+chk("N5: a quoted value holding '--permission-mode=plan …' is a value, not a flag",
+    pm(R, H + "--append-system-prompt '--permission-mode=plan is never used here'")["mode"], "acceptEdits")
+chk("N5: the value of a value-taking flag is not read as a flag, whatever it looks like",
+    pm(VF, H + "--append-system-prompt --dangerously-skip-permissions")["mode"], "acceptEdits")
+chk("N5: nothing after `--` is an option — an override there forces nothing",
+    pm(R, H + "-- --dangerously-skip-permissions")["mode"], "acceptEdits")
+chk("N5: ...and a mode there is not the mode", pm(R, H + "-- --permission-mode=plan")["mode"], "acceptEdits")
+chk("N5: a quoted mode is read unquoted — the pane string is tokenised as its shell will",
+    pm(R, "claude --permission-mode 'plan' x")["mode"], "plan")
+chk("N5: an argv LIST is read as launched — no re-splitting of a value with spaces",
+    pm(R, ["claude", "-p", "--permission-mode", "acceptEdits", "--append-system-prompt",
+           "be brief --permission-mode plan"])["mode"], "acceptEdits")
+chk("SILENT CONTROL: a mode after a value-taking flag's value IS read",
+    pm(VF, H + "--model opus --permission-mode plan")["mode"], "plan")
+
 
 print("\n=== 2 · both dispatch paths record it, before the launch ===")
 
 
-def task_md(watch):
+def task_md(watch, extra=""):
     return "\n".join([
-        "# T1 — fixture", "", "**Status:** NOT STARTED", "**Owner:** worker-T1",
+        "# T1 — fixture", "", "**Status:** NOT STARTED", "**Owner:** worker-T1", extra,
         "**Blocked by:** — · **Blocks:** —", "**Dispatch:** pane · **Runtime:** `demo`",
         f"**Budget:** 60 · **Interrupt:** no · **Watch:** {watch}",
         "", "## What you own", "`tasks/T1/`", "", "## Steps", "1. work",
@@ -91,12 +110,12 @@ def task_md(watch):
         "", "## Do NOT", "- Do NOT stray."]) + "\n"
 
 
-def dispatch(name, row, watch):
+def dispatch(name, row, watch, extra=""):
     p = LAB / name
     shutil.rmtree(p, ignore_errors=True)
     (p / ".smokin" / "dispatch").mkdir(parents=True)
     (p / "tasks" / "T1").mkdir(parents=True)
-    (p / "tasks" / "T1" / "TASK.md").write_text(task_md(watch))
+    (p / "tasks" / "T1" / "TASK.md").write_text(task_md(watch, extra))
     (p / "PLAN.md").write_text("# plan\n\n| ID | Task | Blocked by |\n|---|---|---|\n| T1 | x | — |\n")
     (p / ".smokin" / "runtimes.json").write_text(json.dumps({"demo": row}))
     cap = {}
@@ -143,6 +162,25 @@ rec, _ = dispatch("pane-none", {"headless": "bash w.sh", "pane": "bash w.sh {LIN
 chk("SILENT CONTROL: a pane row passing no mode records None, not a guess",
     (rec.get("permission_mode") or {}).get("mode"), None)
 
+# THE COMPOSED COMMAND, NOT THE TEMPLATE AND NOT `head`. A row's effort_flag or
+# persona_flag can carry a mode too; what the worker runs in is the last one in
+# what was sent. T8's `pane-reads-template` mutant survived until this check.
+ADD = {"headless": "bash w.sh --permission-mode acceptEdits",
+       "pane": "bash w.sh --permission-mode auto {EFFORT_FLAG} {LINE}", "permission_flag": FLAG,
+       "effort_flag": "--effort {EFFORT} --permission-mode plan"}
+rec, argv = dispatch("pane-added", ADD, "yes", "**Effort:** high")
+chk("N5: a pane records the mode its row's effort_flag added — read from the sent command",
+    (rec.get("permission_mode") or {}).get("mode"), "plan")
+rec, argv = dispatch("headless-added", ADD, "no", "**Effort:** high")
+chk("N5: a headless dispatch records the mode its effort_flag added — the whole argv, not head",
+    (rec.get("permission_mode") or {}).get("mode"), "plan")
+chk("...and that argv really ends the way the record says", argv[-4:-1], ["high", "--permission-mode", "plan"])
+PER = {"headless": "bash w.sh --permission-mode acceptEdits", "permission_flag": FLAG,
+       "persona_flag": "--agent {PERSONA} --permission-mode plan"}
+rec, argv = dispatch("headless-persona", PER, "no", "**Agent:** `implementer`")
+chk("N5: the re-check's persona_flag case — `--agent {PERSONA} --permission-mode plan` records plan",
+    (rec.get("permission_mode") or {}).get("mode"), "plan")
+
 
 print("\n=== 3 · the shipped table, read rather than restated ===")
 tpl = json.loads(TEMPLATE.read_text())["claude"]
@@ -153,6 +191,9 @@ chk("...and it is not bypassPermissions", pane_mode != "bypassPermissions", True
 chk("...it is auto, what panes have run in since 2.1.284", pane_mode, "auto")
 chk("the headless row still reads as acceptEdits", pm(tpl, tpl["headless"])["mode"], "acceptEdits")
 chk("the row's note says why", "2.1.284" in (tpl.get("permission_note") or ""), True)
+chk("the shipped row's value_flags keep a swallowed --dangerously-skip-permissions out",
+    pm(tpl, tpl["headless"] + " --append-system-prompt --dangerously-skip-permissions")["mode"],
+    "acceptEdits")
 chk("the claude row declares the skip-permissions override",
     (tpl.get("permission_overrides") or {}).get("--dangerously-skip-permissions"), "bypassPermissions")
 

@@ -60,14 +60,15 @@ def stub(verdict_lines):
     (STUB / "smokin").chmod(0o755)
 
 
-def hook(payload):
+def hook(payload, extra_env=None, cwd=None):
     # HERMETIC (T8, N8). The first version passed os.environ through, so a caller
     # with SMOKIN_VERIFY_ON_STOP=0 made the hook exit early, and the controls
     # below then passed by comparing two EMPTY strings.
     env = {k: v for k, v in os.environ.items() if not k.startswith("SMOKIN_")}
     env.update(PATH=f"{STUB}:{os.environ['PATH']}", SMOKIN_PLAN=str(PLAN), SMOKIN_VERIFY_ON_STOP="1")
+    env.update(extra_env or {})
     r = subprocess.run(["bash", str(HOOK)], input=payload.encode("utf-8"), capture_output=True,
-                       env=env, timeout=60)
+                       env=env, timeout=60, cwd=cwd)
     raw_bytes = r.stdout.strip()
     try:
         out = raw_bytes.decode("utf-8")              # strict: invalid UTF-8 is a failure
@@ -119,6 +120,41 @@ chk("N6: a 300 KB payload still carries the caveat (an env string caps at 128 Ki
     (rc, "1 still running: shell" in msg), (0, True))
 rc, msg, ok, _ = hook(payload([dict(RUNNING, type="€uro—" * 50)]))
 chk("N7: a non-ASCII type still yields valid UTF-8 JSON", (rc, ok), (0, True))
+# ISOLATED FROM clean(). Since T12 the shell's clean() alone keeps the output
+# valid UTF-8, so the check above passes with or without the python-side
+# sanitiser (T12's probe: that mutant SURVIVED). What only the sanitiser does is
+# reduce a kind to 20 characters of [A-Za-z0-9_-] — clean() would keep the dashes.
+chk("N7: ...and the kind is named as at most 20 ASCII characters, by the reader itself",
+    "still running: urourourourourourour — its" in msg, True)
+
+print("\n=== 2c · the re-check (T8/RECHECK.md): over 1 MiB, cwd, TMPDIR, odd bytes ===")
+stub(["  verdict  T1  PASS", "1 of 1 verified · see PROGRESS.md"])
+for n in (1_048_577, 1_200_000):
+    p = json.dumps({"hook_event_name": "Stop", "last_assistant_message": "x" * n,
+                    "background_tasks": [RUNNING]})
+    rc, msg, ok, _ = hook(p)
+    chk(f"T5 row: a {len(p):,}-byte payload still carries the caveat — no 1 MiB cut",
+        (rc, "1 still running: shell" in msg), (0, True))
+EVIL = LAB / "evil-cwd"
+EVIL.mkdir()
+MARK = LAB / "json-py-ran"
+(EVIL / "json.py").write_text(f"open({str(MARK)!r}, 'w').write('ran')\nraise ImportError\n")
+rc, msg, ok, _ = hook(payload([RUNNING]), cwd=str(EVIL))
+chk("R4: a json.py in the hook's cwd is not imported (python3 -I)", MARK.exists(), False)
+chk("...and the caveat is still there", "1 still running: shell" in msg, True)
+rc, msg, ok, _ = hook(payload([RUNNING]), {"TMPDIR": str(LAB / "no-such-dir")})
+chk("R5: with TMPDIR unusable the payload is read from the pipe — the caveat survives",
+    (rc, ok, "1 still running: shell" in msg), (0, True, True))
+TMPD = LAB / "tmpd"
+TMPD.mkdir()
+hook(payload([RUNNING]), {"TMPDIR": str(TMPD)})
+chk("the temp file is removed afterwards", sorted(p.name for p in TMPD.iterdir()), [])
+stub(["  verdict  T€1  REFUTED", "0 of 1 verified · " + "—" * 150])
+rc, msg, ok, raw = hook(payload([RUNNING]))
+chk("N7: a task folder `T€1` and a tally cut inside an em dash still give valid UTF-8 JSON",
+    (rc, ok), (0, True))
+chk("...with the id's ASCII kept and the caveat present",
+    ("T1" in msg, "1 still running" in msg), (True, True))
 
 print("\n=== 3 · the notes that ride with it ===")
 deb = (ROOT / "bin" / "smokin-debrief").read_text()

@@ -32,11 +32,6 @@ set -uo pipefail
 [ "${SMOKIN_VERIFY_ON_STOP:-1}" = "0" ] && exit 0
 command -v smokin >/dev/null 2>&1 || exit 0
 
-# Consume stdin so the caller never blocks on a full pipe. A hook that stalls the
-# session is the failure above. The first megabyte is kept: it is the payload.
-payload="$(head -c 1048576 2>/dev/null || true)"
-cat >/dev/null 2>&1 || true
-
 # WAS ANYTHING STILL RUNNING? Captured on Claude Code 2.1.332 (cc-332-alignment
 # T5): a Stop fired while a background command ran carries
 #   "background_tasks": [{"id": ..., "type": "shell", "status": "running",
@@ -46,20 +41,21 @@ cat >/dev/null 2>&1 || true
 # has not landed yet, and the message has to say so. `monitor` is a second type
 # since 2.1.329 (a Monitor's script used to be listed as `shell`); both count.
 # Read only if python3 is there; without it the hook says what it said before.
-bg=""
-# THROUGH A FILE, NOT AN ENVIRONMENT VARIABLE. The first version passed the
-# payload as one env string, and Linux refuses any single env string over
-# 131,072 bytes (E2BIG): T8 (cc-332-alignment) measured the caveat vanishing,
-# silently, once `last_assistant_message` — which comes BEFORE background_tasks
-# in the real payload — passed about 128 KiB. A temp file has no such ceiling.
-if [ -n "$payload" ] && command -v python3 >/dev/null 2>&1; then
-  pf="$(mktemp 2>/dev/null || true)"
-  if [ -n "$pf" ]; then
-    printf '%s' "$payload" > "$pf" 2>/dev/null
-    bg="$(python3 - "$pf" 2>/dev/null <<'PY'
+#
+# THE WHOLE PAYLOAD, THROUGH A FILE. Not an environment variable: Linux refuses
+# any single env string over 131,072 bytes (E2BIG), and T8 measured the caveat
+# vanishing once `last_assistant_message` — which comes BEFORE background_tasks
+# in the real payload — passed about 128 KiB. Not `head -c` either: a 1 MiB cut
+# leaves half a JSON document, and the re-check lost the caveat at 1,048,577
+# bytes, silently. If no temp file can be made, python reads the pipe itself
+# rather than the caveat being dropped (the re-check's R5).
+# `python3 -I`: isolated, so a `json.py` in the directory the hook is started in
+# is not imported in place of the real one (R4 — `python3 -` puts cwd first).
+PYBG="$(cat <<'PY'
 import json, re, sys
 try:
-    tasks = json.load(open(sys.argv[1], encoding="utf-8", errors="replace")).get("background_tasks") or []
+    src = sys.stdin.buffer if sys.argv[1] == "-" else open(sys.argv[1], "rb")
+    tasks = json.loads(src.read().decode("utf-8", "replace")).get("background_tasks") or []
 except Exception:
     tasks = []
 kinds = []
@@ -70,16 +66,23 @@ for b in tasks if isinstance(tasks, list) else []:
     elif isinstance(b, str):
         k = b
     if k is not None:
-        # ASCII ONLY. `clean` in the shell works on bytes, so a multibyte
-        # character could leave a stray UTF-8 lead byte in the JSON (T8: "€uro").
         kinds.append(re.sub(r"[^A-Za-z0-9_-]", "", str(k))[:20] or "task")
 if kinds:
     print(f"{len(kinds)} still running: {', '.join(sorted(set(kinds)))}")
 PY
-)" || bg=""
-    rm -f "$pf"
+)"
+bg=""
+if command -v python3 >/dev/null 2>&1; then
+  pf="$(mktemp 2>/dev/null || true)"
+  if [ -n "$pf" ] && cat > "$pf" 2>/dev/null; then
+    bg="$(python3 -I -c "$PYBG" "$pf" </dev/null 2>/dev/null)" || bg=""
+  elif [ -z "$pf" ]; then
+    bg="$(python3 -I -c "$PYBG" - 2>/dev/null)" || bg=""
   fi
+  [ -n "$pf" ] && rm -f "$pf"
 fi
+# Whatever is left, consumed, so the caller never blocks on a full pipe.
+cat >/dev/null 2>&1 || true
 
 # ── find something to verify ────────────────────────────────────────────────
 # A lone TASK.md counts. That is the whole point of dropping the precondition:
@@ -121,7 +124,17 @@ tally="$(printf '%s\n' "$out" | grep -m1 'verified' || true)"
 
 # Only ever emit characters we chose. The output contains task ids and a count;
 # it must not be able to break out of the JSON string it is being put inside.
-clean() { printf '%s' "$1" | tr -cd 'A-Za-z0-9 ,.:_/·—-' | cut -c1-300; }
+# VALID UTF-8, byte for byte. `tr` and `cut` work on bytes, and `·—` in the set
+# let a task folder named `T€1` through as `T\342 1` — a stray lead byte, not
+# UTF-8, so not JSON (the re-check's N7). Now the two marks verify prints become
+# one-byte placeholders, everything outside ASCII is dropped, the cut lands on
+# placeholders, and only then do the marks come back — whole, never half.
+clean() {
+  local a b; a="$(printf '\001')"; b="$(printf '\002')"
+  printf '%s' "$1" | LC_ALL=C sed "s/·/$a/g; s/—/$b/g" \
+    | LC_ALL=C tr -cd "A-Za-z0-9 ,.:_/$a$b-" | cut -c1-300 \
+    | LC_ALL=C sed "s/$a/·/g; s/$b/—/g"
+}
 
 # Said once, after the verdict, so a reader cannot take the verdict for the
 # whole story. It is a caveat, not a block: the hook still never blocks.

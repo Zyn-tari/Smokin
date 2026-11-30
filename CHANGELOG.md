@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased — the grant is the worktree · 2026-11-30
+
+A fresh re-check of the answers below (cc-332-alignment T8/RECHECK.md, Opus 5.5 at high) found
+**8 of 19** holding. Decision D31 and T12 close it.
+
+- **A headless worker is granted its declared `**Worktree:**` and nothing else** (N1, N2, N3, R2,
+  R3). No prose is read: two adversary rounds bypassed every rule that read a grant out of `## What
+  you own`. The worktree resolves plan-relative, must after `realpath` be an existing git work-tree
+  root itself (a `.git` git would recognise — an empty one or one pointing nowhere no longer
+  counts), and not the plan, `/` or `$HOME`. Anything else grants nothing, and the note says why.
+  `owned_paths`, its grant rules and the candidate walk are deleted. `place_calibration` resolves the
+  worktree the same way (it used the runner's cwd). `**Worktree:** /` is no longer read as "none".
+  Not solved, documented: symlinks inside the worktree, the calibration copy, Bash.
+- **No secret in a refusal** (N4). A command, pattern or query is its field name and length; a URL
+  its scheme and host; a path is kept only if it is a string, without a query. Tool names capped.
+- **The mode recorded is the mode that ran** (N5). The headless record reads the whole launched argv;
+  reading stops at `--`; a token with whitespace is never a flag; the new `value_flags` row key
+  (read from `claude --help`) keeps a flag's value from being read as a flag. T8's
+  `pane-reads-template` mutant is killed.
+- **`opus[1m]`, `sonnet[1m]`, `fable[1m]`, `opusplan[1m]` and `best` are aliases** (R1), not exact ids.
+- **Stop hook** (N7, R4, R5, T5 row): `python3 -I`; the whole payload goes to the temp file (no 1 MiB
+  cut); without a temp file python reads the pipe; `clean()` can no longer emit a stray UTF-8 byte.
+
+Harnesses 73 / 38 / 32 / 27 checks. The plan's `tools/t12-mutrun.sh`: 44 mutants, all killed by their
+own checks, silent control passing on all four. Its first run was 43 of 44: once `clean()` was
+fixed it masked the python-side kinds sanitiser, so the "valid UTF-8" check passed with the
+sanitiser removed; a check isolating what only the sanitiser does now kills it.
+
 ## Unreleased — answering the adversary · 2026-11-30
 
 A fresh adversary (cc-332-alignment T8, Opus 5.5 at xhigh, no shared context) re-measured this

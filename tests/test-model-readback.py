@@ -89,6 +89,21 @@ for alias in ("default", "opusplan"):
     r = mc(alias, ["claude-sonnet-5-5"])
     chk(f"N10: {alias!r} names no single model — no verdict, not a mismatch",
         (r["match"], "names no single model" in (r["note"] or "")), (None, True))
+# R1 (T8/RECHECK.md): the `1` in `[1m]` made an alias read as an exact id, so the
+# CLI's own aliases `opus[1m]`, `sonnet[1m]`, `fable[1m]` always recorded a
+# mismatch; `best` and `opusplan[1m]` too.
+for alias, ans in (("opus[1m]", "claude-opus-5-5"), ("sonnet[1m]", "claude-sonnet-5-5"),
+                   ("fable[1m]", "claude-fable-5-2")):
+    r = mc(alias, [ans])
+    chk(f"R1: {alias!r} is an alias — checked by family, and {ans} matches",
+        (r["match"], "only the family" in (r["note"] or "")), (True, True))
+chk("R1: ...and still catches another family", mc("opus[1m]", ["claude-sonnet-5-5"])["match"], False)
+for alias in ("best", "opusplan[1m]"):
+    r = mc(alias, ["claude-fable-5-2"])
+    chk(f"R1: {alias!r} names no single model — no verdict, not a mismatch",
+        (r["match"], "names no single model" in (r["note"] or "")), (None, True))
+chk("SILENT CONTROL: an exact id with a suffix is still checked exactly",
+    mc("claude-opus-5-5[1m]", ["claude-opus-5"])["match"], False)
 
 print("\n=== 3 · the receipt, the ledger, and the pane ===")
 
