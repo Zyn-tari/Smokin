@@ -428,6 +428,17 @@ else
   cat "$LAB/permmode.out"
 fi
 
+# A REQUESTED MODEL IS A RECEIPT. Claude Code steps `--model default` down
+# silently and only warns when a model is blocked; the envelope's modelUsage
+# names the model that answered, and the receipt now carries it.
+if python3 "$ROOT/tests/test-model-readback.py" > "$LAB/modelrb.out" 2>&1; then
+  n=$(count_pass "$LAB/modelrb.out")
+  ok "model that answered: $n checks"
+else
+  bad "model that answered" "see below"
+  cat "$LAB/modelrb.out"
+fi
+
 echo
 echo "  $pass passed, $fail failed"
 rm -rf "$LAB"

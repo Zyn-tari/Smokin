@@ -35,6 +35,7 @@ in silence, because a torn interleaved write and a vendor banner are
 indistinguishable from here and neither is a defect worth a log line.
 """
 import json
+import re
 import math
 
 # Only lines that look like a JSON object are worth a parse attempt. The
@@ -269,6 +270,75 @@ def denials_from(text: str, row: dict):
         target = next((str(inp[k]) for k in _DENIAL_TARGET_KEYS if inp.get(k)), None)
         out.append({"tool": str(d.get("tool_name") or "?"),
                     "target": target[:200] if target else None})
+    return out
+
+
+def models_from(text: str, row: dict):
+    """The models that answered, from the envelope, primary first. None, or a list.
+
+    MEASURED (cc-332-alignment T1, Claude Code 2.1.332): the `-p` JSON envelope
+    has NO top-level model field. The model that answered is a KEY of
+    `modelUsage` — `{"claude-haiku-5-5": {...}}` for a run started with
+    `--model haiku`. A session that makes side requests on a smaller model can
+    carry more than one key, so the keys are ranked by the row's `rank_by`
+    (output tokens for claude): the model that wrote the most is the worker.
+    """
+    spec = (row or {}).get("model_from")
+    if not isinstance(spec, dict) or not isinstance(spec.get("path"), str):
+        return None
+    hits = records(text, spec.get("match"))
+    if not hits:
+        return None
+    mu = dig(hits[-1], spec["path"])
+    if not isinstance(mu, dict) or not mu:
+        return None
+    rank = spec.get("rank_by")
+
+    def weight(k):
+        v = mu.get(k)
+        n = _number(v.get(rank)) if isinstance(v, dict) and rank else None
+        return n if n is not None else -1
+    return sorted((str(k) for k in mu), key=lambda k: (-weight(k), k))
+
+
+def _family(model):
+    m = (model or "").lower()
+    return next((f for f in ("fable", "mythos", "opus", "sonnet", "haiku") if f in m), None)
+
+
+def _bare(model):
+    """`claude-opus-5-5[1m]` and `claude-opus-5-5` name one model."""
+    return re.sub(r"\[[^\]]*\]$", "", (model or "").strip().lower())
+
+
+def model_check(requested, observed):
+    """What was asked for against what answered. Never raises.
+
+    A REQUESTED MODEL IS A RECEIPT; THE MODEL THAT ANSWERED IS THE VERDICT.
+    Claude Code 2.1.332 steps `--model default` down to an older model when the
+    newest is unavailable instead of failing, and 2.1.323 only WARNS on stderr
+    when settings block the requested model — so the worker can run on a model
+    nobody chose and exit 0. Dispatch already recorded what it asked for
+    (`worker_model`); this is the other half.
+
+    An alias (`opus`, `haiku`) names a family, not a version, so only the family
+    can be checked and the note says so — a step-down WITHIN a family behind an
+    alias is invisible by construction. An exact id is checked exactly.
+    """
+    if not observed:
+        return None
+    out = {"requested": requested, "observed": observed, "primary": observed[0],
+           "match": None, "note": None}
+    if not requested:
+        out["note"] = "no model was requested; the runtime chose"
+        return out
+    if re.search(r"\d", requested):
+        out["match"] = _bare(observed[0]) == _bare(requested)
+        if not out["match"] and any(_bare(o) == _bare(requested) for o in observed):
+            out["note"] = "the requested model answered, but not most of the turn"
+    else:
+        out["match"] = _family(observed[0]) == _family(requested)
+        out["note"] = "an alias was requested, so only the family can be checked"
     return out
 
 

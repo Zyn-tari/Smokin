@@ -271,6 +271,22 @@ def main() -> int:
     except Exception:
         denials = None
 
+    # WHICH MODEL ANSWERED, against the one dispatch asked for. Guarded like
+    # `usage`. A pane has no envelope; when the row could have said, the
+    # receipt says the model was NOT OBSERVED rather than copying the request
+    # into the observed slot — that copy is exactly the false record this is for.
+    model = None
+    try:
+        if (row or {}).get("model_from"):
+            if disp.get("dispatch") == "pane":
+                model = {"available": False, "reason": "pane-not-instrumented",
+                         "requested": (disp.get("worker_model") or {}).get("model")}
+            elif transcript:
+                model = U.model_check((disp.get("worker_model") or {}).get("model"),
+                                      U.models_from(transcript, row))
+    except Exception:
+        model = None
+
     receipt = {
         "schema": "smokin.receipt/1",
         "seq": disp["seq"],
@@ -311,6 +327,10 @@ def main() -> int:
     # and "the worker did not".
     if denials is not None:
         receipt["permission_denials"] = denials
+    # ADDITIVE. A mismatch is FLAGGED, never failed: whether a step-down
+    # matters is the owner's call, and the verdict is still the done-command's.
+    if model is not None:
+        receipt["model"] = model
 
     # 3 · the receipt
     atomic_write(tdir / "RECEIPT.json", json.dumps(receipt, indent=1) + "\n")
@@ -332,6 +352,9 @@ def main() -> int:
     extra = {"usage": usage} if usage else {}
     if denials:
         extra["permission_denials"] = len(denials)
+    if isinstance(model, dict) and model.get("match") is False:
+        log(plan, event="model-mismatch", task=task_id, requested=model.get("requested"),
+            answered=model.get("primary"))
     log(plan, event="emitted", task=task_id, seq=receipt["seq"],
         terminal=terminal, claim=claim, source=source,
         emit_ms=int((time.monotonic() - t0) * 1000), **extra)

@@ -793,7 +793,12 @@ events that must be summed. A third descriptor, `denials_from` (2026-11-30), rea
 refused the worker — Claude's envelope carries `permission_denials`, and a refused Edit is invisible
 everywhere else. The receipt keeps **tool and target only**, never the payload (an Edit's
 `new_string` may be anything), and keeps the same absent-versus-zero rule as cost: `[]` is "nothing
-was refused", no key is "this runtime cannot say". The reader **scans** the transcript and keeps the last match; it
+was refused", no key is "this runtime cannot say". A fourth, `model_from`, reads **which model answered**: the envelope has no
+top-level model field, and the model is a key of `modelUsage` — ranked by output tokens, because a
+side request on a smaller model adds a second key. The receipt's `model` compares it with what
+dispatch asked for: an exact id exactly (a step-down within a family is a mismatch), an alias by
+family only, and says which. A mismatch is a ledger line, never a failure; a pane says *not
+observed* rather than copying the request into the observed slot. The reader **scans** the transcript and keeps the last match; it
 never slices the head or the tail, because `smokin-run` runs two racing `tee` processes and
 stdout and stderr are CONFIRMED to interleave out of order. A line that does not parse is
 skipped in silence — a torn interleaved write and a vendor banner are indistinguishable from

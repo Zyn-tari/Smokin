@@ -29,6 +29,15 @@ with the dispatch record silent on both. The pane row now says `--permission-mod
 every dispatch record carries `permission_mode`, read out of the command that was sent.
 `tests/test-pane-permission-mode.py` — 18 checks; six mutants killed, silent control passes.
 
+**The model that answered is recorded beside the one requested.** Claude Code 2.1.332 steps
+`--model default` down to an older model instead of failing, and 2.1.323 only warns on stderr when a
+model is blocked. A new descriptor, `model_from`, reads the keys of the envelope's `modelUsage` —
+there is no top-level model field (measured) — ranked by output tokens so a side request cannot pose
+as the worker. The receipt's `model` says requested, answered, and whether they match: exactly for an
+id, by family for an alias. A mismatch writes a `model-mismatch` ledger line and fails nothing. A pane
+records `pane-not-instrumented` instead of echoing the request.
+`tests/test-model-readback.py` — 22 checks; six mutants killed, silent control passes.
+
 `tests/test-dispatch-add-dir.py` — 30 checks including an end-to-end run through `smokin-run` and
 `smokin-emit`; seven mutants, each killed by the check aimed at it, and a silent control.
 
