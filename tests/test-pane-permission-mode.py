@@ -66,6 +66,16 @@ chk("CONTROL: a row with no permission_flag cannot say, and says that",
     (cant["mode"], "does not say how" in cant["source"]), (None, True))
 chk("a look-alike flag is not read as the flag",
     pm({"permission_flag": FLAG}, "claude --permission-modes auto")["mode"], None)
+R = {"permission_flag": FLAG, "permission_overrides": {"--dangerously-skip-permissions": "bypassPermissions"}}
+chk("N5: the LAST --permission-mode wins, as the CLI reads it",
+    pm(R, "claude --permission-mode acceptEdits -p --permission-mode plan")["mode"], "plan")
+chk("N5: --permission-mode=plan is read", pm(R, "claude --permission-mode=plan 'x'")["mode"], "plan")
+chk("N5: a doubled space does not hide the flag", pm(R, "claude --permission-mode  auto 'x'")["mode"], "auto")
+ov = pm(R, "claude --dangerously-skip-permissions --permission-mode auto 'x'")
+chk("N5: a row-declared override is recorded as the mode it forces",
+    (ov["mode"], "overrides" in ov["source"]), ("bypassPermissions", True))
+chk("N5: 'none passed' no longer asserts auto mode as fact",
+    "unless settings set" in pm(R, "claude 'x'")["source"], True)
 
 
 print("\n=== 2 · both dispatch paths record it, before the launch ===")
@@ -118,6 +128,16 @@ rec, argv = dispatch("headless", ROW, "no")
 chk("the fixture really took the headless path", rec.get("dispatch") != "pane", True)
 chk("a headless dispatch records the mode it sent",
     (rec.get("permission_mode") or {}).get("mode"), "acceptEdits")
+# READ FROM THE COMMAND, NOT FROM A CONSTANT. T8's surviving mutants hard-coded
+# the shipped modes; an unusual mode in each row is what tells the two apart.
+rec, _ = dispatch("pane-odd", {"headless": "bash w.sh --permission-mode plan",
+                               "pane": "bash w.sh --permission-mode dontAsk {LINE}", "permission_flag": FLAG}, "yes")
+chk("N5: a pane row passing dontAsk records dontAsk — read from the command sent",
+    (rec.get("permission_mode") or {}).get("mode"), "dontAsk")
+rec, _ = dispatch("headless-odd", {"headless": "bash w.sh --permission-mode plan",
+                                   "pane": "bash w.sh --permission-mode dontAsk {LINE}", "permission_flag": FLAG}, "no")
+chk("N5: a headless row passing plan records plan — not the pane row's, not a constant",
+    (rec.get("permission_mode") or {}).get("mode"), "plan")
 rec, _ = dispatch("pane-none", {"headless": "bash w.sh", "pane": "bash w.sh {LINE}",
                                 "permission_flag": FLAG}, "yes")
 chk("SILENT CONTROL: a pane row passing no mode records None, not a guess",
@@ -133,6 +153,8 @@ chk("...and it is not bypassPermissions", pane_mode != "bypassPermissions", True
 chk("...it is auto, what panes have run in since 2.1.284", pane_mode, "auto")
 chk("the headless row still reads as acceptEdits", pm(tpl, tpl["headless"])["mode"], "acceptEdits")
 chk("the row's note says why", "2.1.284" in (tpl.get("permission_note") or ""), True)
+chk("the claude row declares the skip-permissions override",
+    (tpl.get("permission_overrides") or {}).get("--dangerously-skip-permissions"), "bypassPermissions")
 
 print(f"\n{'ALL PASS' if not fails else str(fails) + ' FAILED'}  ({LAB})")
 if not fails:

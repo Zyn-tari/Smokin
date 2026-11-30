@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased — answering the adversary · 2026-11-30
+
+A fresh adversary (cc-332-alignment T8, Opus 5.5 at xhigh, no shared context) re-measured this
+release's claims from exports: **52 of 57 survived**, five were refuted, and it found N1–N14.
+Every finding was a defect in work shipped the same day; all are answered here.
+
+- **The grant under-claims now** (N1, N2, N3, N13). The first version fed Grillin's ownership list —
+  built to over-claim, safely, for a collision check — straight into a WRITE grant, so `/tmp`,
+  `/etc`, `/usr/bin` and a symlink target's folder could be granted. A grant is now a strict subset
+  of Grillin's list (no "T3 owns it", "hands off", or disclaimed list items), inside a git work tree,
+  never the plan / `/` / `$HOME`, never through a symlink; a declared worktree is the whole grant.
+- **No payload in a refusal** (N4). For Bash the `command` IS the payload: it is now recorded as its
+  first word and its length; a URL without its query string.
+- **The mode recorded is the mode that ran** (N5). Last `--permission-mode` wins, `--flag=value`
+  reads, and `--dangerously-skip-permissions` (a new `permission_overrides` row key) records
+  `bypassPermissions`. "None passed" no longer asserts auto mode as fact.
+- **`default` and `opusplan` are not mismatches** (N10): neither names one model.
+- **The Stop hook survives a large payload and prints UTF-8** (N6, N7): the payload goes through a
+  temp file (an env string caps at 128 KiB, silently), and task kinds are reduced to ASCII.
+- **Its harness is hermetic** (N8): `SMOKIN_*` is stripped from the environment, and the controls
+  assert the baseline message is not empty — before, they could pass comparing two empty strings.
+- **Recorded, not changed:** a same-line disclaimer drops the owned path beside it (N12, Grillin's
+  line rule, the safe direction); the grant bounds file tools only, not Bash (N14).
+
+Harnesses 46 / 26 / 25 / 18 checks. `tools/t10-mutrun.sh`: 16 new mutants and six T2–T5 mutants
+re-anchored on the new code (one had drifted onto the wrong function and read as a false SURVIVED),
+all 22 killed by their own checks; silent control passes on all four.
+
 ## Unreleased — a headless worker can reach the repository it changes · 2026-11-30
 
 **Measured first, on Claude Code 2.1.332** (cc-332-alignment T1). A headless worker starts in the

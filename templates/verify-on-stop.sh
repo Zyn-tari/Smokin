@@ -47,23 +47,38 @@ cat >/dev/null 2>&1 || true
 # since 2.1.329 (a Monitor's script used to be listed as `shell`); both count.
 # Read only if python3 is there; without it the hook says what it said before.
 bg=""
+# THROUGH A FILE, NOT AN ENVIRONMENT VARIABLE. The first version passed the
+# payload as one env string, and Linux refuses any single env string over
+# 131,072 bytes (E2BIG): T8 (cc-332-alignment) measured the caveat vanishing,
+# silently, once `last_assistant_message` — which comes BEFORE background_tasks
+# in the real payload — passed about 128 KiB. A temp file has no such ceiling.
 if [ -n "$payload" ] && command -v python3 >/dev/null 2>&1; then
-  bg="$(SMOKIN_STOP_PAYLOAD="$payload" python3 - 2>/dev/null <<'PY'
-import json, os
+  pf="$(mktemp 2>/dev/null || true)"
+  if [ -n "$pf" ]; then
+    printf '%s' "$payload" > "$pf" 2>/dev/null
+    bg="$(python3 - "$pf" 2>/dev/null <<'PY'
+import json, re, sys
 try:
-    tasks = json.loads(os.environ["SMOKIN_STOP_PAYLOAD"]).get("background_tasks") or []
+    tasks = json.load(open(sys.argv[1], encoding="utf-8", errors="replace")).get("background_tasks") or []
 except Exception:
     tasks = []
 kinds = []
 for b in tasks if isinstance(tasks, list) else []:
+    k = None
     if isinstance(b, dict) and b.get("status", "running") == "running":
-        kinds.append(str(b.get("type") or "task"))
+        k = b.get("type") or "task"
     elif isinstance(b, str):
-        kinds.append(b)
+        k = b
+    if k is not None:
+        # ASCII ONLY. `clean` in the shell works on bytes, so a multibyte
+        # character could leave a stray UTF-8 lead byte in the JSON (T8: "€uro").
+        kinds.append(re.sub(r"[^A-Za-z0-9_-]", "", str(k))[:20] or "task")
 if kinds:
     print(f"{len(kinds)} still running: {', '.join(sorted(set(kinds)))}")
 PY
 )" || bg=""
+    rm -f "$pf"
+  fi
 fi
 
 # ── find something to verify ────────────────────────────────────────────────

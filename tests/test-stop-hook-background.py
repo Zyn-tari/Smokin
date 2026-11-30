@@ -61,15 +61,20 @@ def stub(verdict_lines):
 
 
 def hook(payload):
-    r = subprocess.run(["bash", str(HOOK)], input=payload, text=True, capture_output=True,
-                       env=dict(os.environ, PATH=f"{STUB}:{os.environ['PATH']}",
-                                SMOKIN_PLAN=str(PLAN)), timeout=60)
-    out = r.stdout.strip()
+    # HERMETIC (T8, N8). The first version passed os.environ through, so a caller
+    # with SMOKIN_VERIFY_ON_STOP=0 made the hook exit early, and the controls
+    # below then passed by comparing two EMPTY strings.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("SMOKIN_")}
+    env.update(PATH=f"{STUB}:{os.environ['PATH']}", SMOKIN_PLAN=str(PLAN), SMOKIN_VERIFY_ON_STOP="1")
+    r = subprocess.run(["bash", str(HOOK)], input=payload.encode("utf-8"), capture_output=True,
+                       env=env, timeout=60)
+    raw_bytes = r.stdout.strip()
     try:
+        out = raw_bytes.decode("utf-8")              # strict: invalid UTF-8 is a failure
         msg = json.loads(out).get("systemMessage", "") if out else ""
         parsed = True
-    except ValueError:
-        msg, parsed = out, False
+    except (ValueError, UnicodeDecodeError):
+        out, msg, parsed = raw_bytes.decode("utf-8", "replace"), "", False
     return r.returncode, msg, parsed, out
 
 
@@ -99,11 +104,21 @@ print("\n=== 2 · CONTROLS: nothing running says exactly what it said before ===
 stub(["  verdict  T1  PASS", "1 of 1 verified · see PROGRESS.md"])
 base_rc, base, _, _ = hook("")
 chk("no payload: the old message, unchanged", base, "smokin verify: 1 of 1 verified · see PROGRESS.md")
+chk("...and it is not empty, so the controls below compare something", bool(base), True)
 for label, p in (("an empty background_tasks", payload([])),
                  ("finished tasks only", payload([dict(RUNNING, status="completed")])),
                  ("a payload that is not JSON", "{not json")):
     rc, msg, ok, _ = hook(p)
     chk(f"{label}: identical to the no-payload message", (rc, msg), (0, base))
+
+print("\n=== 2b · T8's attacks: a large payload, and a type that is not ASCII ===")
+big = json.dumps({"hook_event_name": "Stop", "last_assistant_message": "x" * 300_000,
+                  "background_tasks": [RUNNING]})
+rc, msg, ok, _ = hook(big)
+chk("N6: a 300 KB payload still carries the caveat (an env string caps at 128 KiB)",
+    (rc, "1 still running: shell" in msg), (0, True))
+rc, msg, ok, _ = hook(payload([dict(RUNNING, type="€uro—" * 50)]))
+chk("N7: a non-ASCII type still yields valid UTF-8 JSON", (rc, ok), (0, True))
 
 print("\n=== 3 · the notes that ride with it ===")
 deb = (ROOT / "bin" / "smokin-debrief").read_text()

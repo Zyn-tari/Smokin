@@ -85,6 +85,10 @@ chk("an alias answered by another family is a mismatch", mc("haiku", ["claude-so
 n = mc(None, ["claude-opus-5-5"])
 chk("CONTROL: no request is no verdict — not a match", (n["match"], n["primary"]), (None, "claude-opus-5-5"))
 chk("CONTROL: nothing observed is None", mc("claude-opus-5-5", None), None)
+for alias in ("default", "opusplan"):
+    r = mc(alias, ["claude-sonnet-5-5"])
+    chk(f"N10: {alias!r} names no single model — no verdict, not a mismatch",
+        (r["match"], "names no single model" in (r["note"] or "")), (None, True))
 
 print("\n=== 3 · the receipt, the ledger, and the pane ===")
 
@@ -129,6 +133,10 @@ chk("a pane says the model was not observed",
     (False, "pane-not-instrumented"))
 chk("...and does not copy the request into an observed slot",
     ("primary" in (rc.get("model") or {}), "observed" in (rc.get("model") or {})), (False, False))
+rc, _ = emit(plan("no-modelusage", json.dumps({"type": "result", "subtype": "success", "result": "x"}),
+                  "claude-opus-5-5"))
+chk("N9: an envelope that names no model writes no model key — the request is never copied in",
+    ("model" in rc, "claude-opus-5-5" in json.dumps(rc.get("model"))), (False, False))
 rc, _ = emit(plan("undeclared", ONE, "claude-opus-5-5",
                   rts={"claude": {k: v for k, v in ROW.items() if k != "model_from"}}))
 chk("SILENT CONTROL: a row with no model_from writes no model key", "model" in rc, False)

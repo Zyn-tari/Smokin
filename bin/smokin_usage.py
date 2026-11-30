@@ -239,6 +239,23 @@ def usage_from(text: str, row: dict):
 _DENIAL_TARGET_KEYS = ("file_path", "notebook_path", "path", "command", "url", "pattern")
 
 
+def _denial_target(key: str, val: str):
+    """What a refused call was aimed at, without what it carried.
+
+    A COMMAND IS ITS OWN PAYLOAD. T8 (cc-332-alignment) showed the first version
+    recording a refused Bash heredoc whole — `cat > /repo/.env <<'EOF'\nAPI_KEY=…`
+    — because for Bash the `command` field IS the content. So a command is kept as
+    its first word and its length, and a URL without its query string or
+    fragment, where tokens travel. A path is a path and is kept.
+    """
+    if key == "command":
+        words = val.split()
+        return f"{words[0][:60] if words else ''} … ({len(val)} chars)"
+    if key == "url":
+        return val.split("#", 1)[0].split("?", 1)[0][:200]
+    return val[:200]
+
+
 def denials_from(text: str, row: dict):
     """What the runtime refused the worker, from its envelope. None, or a list.
 
@@ -267,9 +284,9 @@ def denials_from(text: str, row: dict):
         if not isinstance(d, dict):
             continue
         inp = d.get("tool_input") if isinstance(d.get("tool_input"), dict) else {}
-        target = next((str(inp[k]) for k in _DENIAL_TARGET_KEYS if inp.get(k)), None)
+        key = next((k for k in _DENIAL_TARGET_KEYS if inp.get(k)), None)
         out.append({"tool": str(d.get("tool_name") or "?"),
-                    "target": target[:200] if target else None})
+                    "target": _denial_target(key, str(inp[key])) if key else None})
     return out
 
 
@@ -331,6 +348,13 @@ def model_check(requested, observed):
            "match": None, "note": None}
     if not requested:
         out["note"] = "no model was requested; the runtime chose"
+        return out
+    if requested.strip().lower() in ("default", "opusplan"):
+        # NEITHER NAMES A MODEL. `default` is whatever the account's default is
+        # today — the step-down D26 cares about is invisible without knowing that
+        # — and `opusplan` runs Opus in plan mode and Sonnet otherwise, so a
+        # Sonnet answer is the alias working. T8 found both always flagged.
+        out["note"] = f"{requested!r} names no single model, so nothing can be compared"
         return out
     if re.search(r"\d", requested):
         out["match"] = _bare(observed[0]) == _bare(requested)

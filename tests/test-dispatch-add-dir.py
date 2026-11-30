@@ -66,6 +66,14 @@ for d in ("bin", "tests", "secret", "docs"):
 (REPO / "bin" / "tool").write_text("x\n")
 OTHER = LAB / "other"
 OTHER.mkdir(exist_ok=True)
+VAULT = LAB / "vault"                     # another repository: a symlink's target
+(VAULT / ".git").mkdir(parents=True, exist_ok=True)
+(VAULT / "key.txt").write_text("k\n")
+(VAULT / "other.txt").write_text("o\n")
+(REPO / "link.txt").symlink_to(VAULT / "key.txt")
+WT = LAB / "worktree-x"                   # a worktree: `.git` is a file there (not "wt": a plan fixture of that name exists)
+WT.mkdir(exist_ok=True)
+(WT / ".git").write_text("gitdir: elsewhere\n")
 
 
 def task_md(tid, owns, extra=""):
@@ -80,8 +88,8 @@ def task_md(tid, owns, extra=""):
         "", "## Do NOT", "- Do NOT stray."]) + "\n"
 
 
-def mkplan(name, owns, rts, extra=""):
-    p = LAB / name
+def mkplan(name, owns, rts, extra="", base=None):
+    p = (base or LAB) / name
     shutil.rmtree(p, ignore_errors=True)
     (p / ".smokin" / "dispatch").mkdir(parents=True)
     (p / "tasks" / "T1").mkdir(parents=True)
@@ -119,6 +127,54 @@ dirs, _ = S.task_dirs(plan, plan.tasks["T1"])
 chk("a declared worktree is granted whole, and swallows the narrower path inside it",
     dirs, [str(REPO)])
 
+print("\n=== 1b · T8's attacks — a grant under-claims ===")
+
+
+def grant(owns, extra=""):
+    p = mkplan("t8", owns, {"fake": {"headless": "bash w.sh"}}, extra=extra)
+    plan = S.Plan(p)
+    return S.task_dirs(plan, plan.tasks["T1"]), p
+
+
+(d, n), _ = grant([f"`{REPO}/link.txt`"])
+chk("N1: owning a symlink grants the link's folder, never its target's",
+    (str(VAULT) in d, d), (False, [str(REPO)]))
+(d, n), _ = grant([f"`{OTHER}/notes.md`"])
+chk("N3: a path outside any git work tree is not granted...", d, [])
+chk("...and the note says why", any("not inside a git work tree" in x for x in n), True)
+(d, n), _ = grant(["Labs live under `/tmp` only."])
+chk("N3: this plan's own sentence 'Labs live under `/tmp` only' grants nothing", d, [])
+(d, n), _ = grant(["Do NOT touch the following:", f"- `{REPO}/secret/`", f"- `{REPO}/docs/`",
+                   "", f"`{REPO}/bin/tool`"])
+chk("N3: the items of a list a disclaimer introduces are not granted", d, [str(REPO / "bin")])
+(d, n), _ = grant([f"`{REPO}/docs/x.md` — hands off, T3 owns it", f"`{REPO}/bin/tool`"])
+chk("N3: 'T3 owns it' / 'hands off' lines are not granted", d, [str(REPO / "bin")])
+# The command's path is INSIDE the repository, so the git-work-tree rule cannot
+# refuse it: only the "a command line is not a path" rule stands between it and
+# a grant of repo/docs. (The first version used /usr/bin/env, which the git rule
+# refused anyway, and the mutant that removed this rule survived.)
+(REPO / "docs" / "run.sh").write_text("#!/bin/sh\n")
+(d, n), _ = grant([f"Run `{REPO}/docs/run.sh --check` to check.", f"`{REPO}/bin/tool`"])
+chk("N3: a backticked command line is not a path", d, [str(REPO / "bin")])
+
+
+def grant_in_repo(owns):
+    # A plan that lives INSIDE a git repository — a plan at a repo's root is the
+    # common case — so only the in-plan rule can refuse a path inside it.
+    p = mkplan("p8", owns, {"fake": {"headless": "bash w.sh"}}, base=REPO / "plans")
+    plan = S.Plan(p)
+    return S.task_dirs(plan, plan.tasks["T1"])
+
+
+d, n = grant_in_repo([f"`{REPO}/plans/p8/tasks/T1/REPORT.md`", f"`{REPO}/bin/tool`"])
+chk("N9: an ABSOLUTE path inside the plan is not granted — it needs nothing", d, [str(REPO / "bin")])
+(d, n), _ = grant([f"`{REPO}/bin/tool`"], extra=f"**Worktree:** {WT}")
+chk("N2: a declared worktree is the whole grant — the main checkout is not added", d, [str(WT)])
+chk("...and the note says the other paths were not granted beside it",
+    any("whole grant" in x for x in n), True)
+(d, n), _ = grant([], extra=f"**Worktree:** {OTHER}")
+chk("N2: a worktree outside any git work tree is not granted", d, [])
+
 # GRILLIN AGREES. The two tools must read one list the same way; if Grillin is
 # beside the checkout, ask it rather than restate it.
 G = Path(os.environ.get("GRILLIN_HOME", Path.home() / "grillin")) / "scripts" / "validate-plan.py"
@@ -129,6 +185,10 @@ if G.is_file():
     gspec.loader.exec_module(Gm)
     text = task_md("T1", OWNS)
     chk("Smokin's owned paths are exactly Grillin's", S.owned_paths(text), Gm._owned_paths(text))
+    hard = task_md("T1", ["Do NOT touch the following:", f"- `{REPO}/secret/`",
+                          f"`{REPO}/docs/x.md` — T3 owns it", f"`{REPO}/bin/tool`"])
+    chk("...and what a GRANT reads is a strict subset of Grillin's on a contract that over-claims",
+        (S.owned_paths(hard, for_grant=True) < Gm._owned_paths(hard)), True)
 else:
     print("  (grillin not beside this checkout — the agreement check did not run)")
 
@@ -195,6 +255,18 @@ chk("...and the worker's payload is not carried", SECRET in json.dumps(d), False
 chk("SILENT CONTROL: an envelope that refused nothing reads as [] — not as absent",
     U.denials_from(ENV_CLEAN, row), [])
 chk("a row that declares no denials_from reads as None", U.denials_from(ENV_DENIED, {}), None)
+BASH_SECRET = "sk-live-PAYLOAD-SECRET-123"
+ENV_BASH = json.dumps({"type": "result", "subtype": "success", "result": "x", "permission_denials": [
+    {"tool_name": "Bash", "tool_use_id": "t2",
+     "tool_input": {"command": f"cat > /repo/.env <<'EOF'\nAPI_KEY={BASH_SECRET}\nEOF"}},
+    {"tool_name": "WebFetch", "tool_use_id": "t3",
+     "tool_input": {"url": "https://example.test/hook?token=URL-SECRET#frag"}}]})
+db = U.denials_from(ENV_BASH, row)
+chk("N4: a refused Bash command is its first word and its length, not its text",
+    (db or [{}])[0].get("target", "").startswith("cat … ("), True)
+chk("...so the heredoc's secret is not carried", BASH_SECRET in json.dumps(db), False)
+chk("N4: a refused URL keeps no query string or fragment",
+    (db or [{}, {}])[1].get("target"), "https://example.test/hook")
 chk("no envelope at all reads as None", U.denials_from("just prose\n", row), None)
 
 # End to end: a real dispatch through smokin-run and smokin-emit.
@@ -240,6 +312,22 @@ code, rc, argv = run_e2e("e2e-inert", {"fake": {"headless": "bash w.sh"}}, ENV_D
 chk("SILENT CONTROL end to end: a row with neither key writes no permission_denials",
     "permission_denials" in rc, False)
 chk("...and its worker got no --add-dir", "--add-dir" in argv, False)
+
+EMIT = ROOT / "bin" / "smokin-emit"
+pp = LAB / "pane-emit"
+(pp / ".smokin" / "dispatch").mkdir(parents=True, exist_ok=True)
+(pp / "tasks" / "T1" / ".smokin").mkdir(parents=True, exist_ok=True)
+(pp / "tasks" / "T1" / "FINDINGS.md").write_text("ok\n")
+(pp / "tasks" / "T1" / ".smokin" / "transcript.log").write_text(ENV_DENIED + "\n")
+(pp / ".smokin" / "dispatch" / "T1.json").write_text(json.dumps({
+    "run": "r", "seq": "r:T1:1", "task": "T1", "attempt": 1, "dispatch": "pane", "runtime": "fake",
+    "started": "2026-01-01T00:00:00Z", "started_ns": 1, "started_epoch": 1, "budget_s": 60}))
+(pp / ".smokin" / "runtimes.json").write_text(json.dumps(FULL))
+subprocess.run([sys.executable, str(EMIT), "T1", "test"], input='{"terminal":"ok","exit":0}', text=True,
+               capture_output=True, env={"SMOKIN_PLAN": str(pp), "PATH": "/usr/bin:/bin"})
+prc = json.loads((pp / "tasks" / "T1" / "RECEIPT.json").read_text())
+chk("N9: a PANE receipt carries no permission_denials — a pane has no envelope to read",
+    "permission_denials" in prc, False)
 
 print(f"\n{'ALL PASS' if not fails else str(fails) + ' FAILED'}  ({LAB})")
 if not fails:

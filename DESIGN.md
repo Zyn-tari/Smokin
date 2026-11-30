@@ -585,6 +585,17 @@ applied.
 > The dispatch record's `add_dirs` says what was granted, what was owned, and why anything owned
 > was not granted.
 >
+> **The first grant over-claimed, and an adversary proved it the same day** (cc-332-alignment T8).
+> It read Grillin's ownership list straight into `--add-dir`. That list over-claims on purpose — the
+> safe direction for a collision check — and a write grant is the opposite: an over-grant is silent,
+> an under-grant is a refusal the receipt records. This plan's own sentence *"Labs live under
+> `/tmp` only"* became `--add-dir /tmp`; `/etc/hosts` granted `/etc`; owning a symlink granted its
+> target's folder. Now (T10) a grant is a strict subset of Grillin's list — no "T3 owns it", no
+> "hands off", no items of a disclaimed list — must sit inside a git work tree, never follows a
+> symlink, and a declared worktree is the whole grant. Two limits stay, recorded in the row's
+> `dir_note`: a same-line disclaimer drops the owned path beside it, and the grant bounds the file
+> tools only (T8 saw a Bash redirect into an ungranted directory run).
+>
 > **The pane worker's permission mode is declared, not inherited** (also 2026-11-30). Claude Code
 > 2.1.284 made a session with no `--permission-mode` start in auto mode, on every plan and
 > provider; re-measured on 2.1.332. The pane row passed none, so since 2.1.284 pane workers ran
