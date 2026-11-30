@@ -566,6 +566,17 @@ applied.
 > row (`--model {MODEL}`) launches it on that same resolved model, so a persona's worker and its
 > helpers cannot disagree about which model the persona is. The dispatch record's
 > `worker_model` says what was applied, the way `pairing_enforced` does for a ruling.
+>
+> **2026-11-30 — the worker could not reach the repository it was changing.** Measured on Claude
+> Code 2.1.332 (cc-332-alignment T1): a headless worker starts in the plan directory, and its Edit
+> to a file in the task's repository was refused — *"you haven't granted it yet"* — while the run
+> exited 0 with `subtype: success`. The row now names `dir_flag` (`--add-dir {DIR}`), expanded once
+> per directory the task's `## What you own` names outside the plan, read exactly as Grillin's
+> `_owned_paths` reads it. Each owned path becomes the **narrowest** directory around it, never `/`
+> or `$HOME`; a declared `**Worktree:**` is granted whole. The flag is followed by `--`, because
+> `--add-dir` takes several values and swallowed the dispatch line without it (measured: exit 1).
+> The dispatch record's `add_dirs` says what was granted, what was owned, and why anything owned
+> was not granted.
 
 ---
 
@@ -768,7 +779,11 @@ as one forces exactly that invention.
 **Where the numbers come from is a row in `runtimes.json`, not a branch in the tick** (§4c). Two
 descriptors — `result_from` and `usage`, each `{select, match, map}` — describe the three shapes
 that actually exist: a single-line JSON envelope, a terminal NDJSON event, and per-step NDJSON
-events that must be summed. The reader **scans** the transcript and keeps the last match; it
+events that must be summed. A third descriptor, `denials_from` (2026-11-30), reads what the runtime
+refused the worker — Claude's envelope carries `permission_denials`, and a refused Edit is invisible
+everywhere else. The receipt keeps **tool and target only**, never the payload (an Edit's
+`new_string` may be anything), and keeps the same absent-versus-zero rule as cost: `[]` is "nothing
+was refused", no key is "this runtime cannot say". The reader **scans** the transcript and keeps the last match; it
 never slices the head or the tail, because `smokin-run` runs two racing `tee` processes and
 stdout and stderr are CONFIRMED to interleave out of order. A line that does not parse is
 skipped in silence — a torn interleaved write and a vendor banner are indistinguishable from

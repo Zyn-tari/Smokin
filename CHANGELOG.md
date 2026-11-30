@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased — a headless worker can reach the repository it changes · 2026-11-30
+
+**Measured first, on Claude Code 2.1.332** (cc-332-alignment T1). A headless worker starts in the
+plan directory, and a Smokin plan is not the repository its tasks change. Its Edit to a file there
+was **refused**, and the run still exited 0 with `subtype: success` and `is_error: false`; the only
+trace was the envelope's `permission_denials`. Read-only git and a plain `rm` in that repository ran
+— the changelog lines that predicted their refusal did not apply in this shape. So the worker could
+do everything except the work, and a worker that could not and a worker that did not looked alike.
+
+- **The grant.** The claude row names `dir_flag: "--add-dir {DIR}"`. `task_dirs` turns each absolute
+  path under the task's `## What you own` — read exactly as Grillin's `_owned_paths` reads it, the
+  harness asserts the two agree — into the narrowest directory around it. Never `/` or `$HOME`; a
+  declared `**Worktree:**` whole. The dispatch record's `add_dirs` names what was granted and what
+  was not, and why.
+- **The `--`.** `--add-dir` takes several values. Placed before the dispatch line it read the line as
+  one more directory and the CLI exited 1. The grant is now followed by `--`. A row with no
+  `dir_flag` gets neither, so every other runtime's argv is unchanged.
+- **The refusal.** A new row descriptor, `denials_from`, lifts `permission_denials` into
+  RECEIPT.json as tool + target — never the payload. `[]` means nothing was refused; no key means
+  the runtime cannot say.
+
+`tests/test-dispatch-add-dir.py` — 30 checks including an end-to-end run through `smokin-run` and
+`smokin-emit`; seven mutants, each killed by the check aimed at it, and a silent control.
+
+Found while measuring and **not** changed: headless `claude -p` waits 3 s for stdin when stdin is
+open, but `smokin-run` starts the worker with `&` in a non-interactive script, so it already gets
+`/dev/null`.
+
 ## Unreleased — the exit codes and the capability table say what is true · 2026-11-03
 
 **Documentation only. No exit code changed its value or its meaning**, and nothing was deleted.

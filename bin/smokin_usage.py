@@ -231,6 +231,47 @@ def usage_from(text: str, row: dict):
     return out or None
 
 
+# The fields of a refused call's input that say WHAT it was aimed at. Never the
+# rest: an Edit's `old_string`/`new_string` and a Write's `content` are the
+# worker's payload, which may be large and may be a secret, and a receipt is
+# read by anyone who can read the plan.
+_DENIAL_TARGET_KEYS = ("file_path", "notebook_path", "path", "command", "url", "pattern")
+
+
+def denials_from(text: str, row: dict):
+    """What the runtime refused the worker, from its envelope. None, or a list.
+
+    MEASURED (cc-332-alignment T1, Claude Code 2.1.332): a headless worker whose
+    Edit was refused exited 0 with `subtype: success` and `is_error: false`. The
+    one place the refusal appeared was the envelope's `permission_denials` —
+    `[{"tool_name": "Edit", "tool_use_id": ..., "tool_input": {...}}]`. A worker
+    that could not do the work and a worker that did it looked the same until
+    the done-command ran, and even then nothing said WHY.
+
+    None when the row declares no `denials_from` or no envelope was found — the
+    runtime said nothing. `[]` when the envelope said nothing was refused. The
+    two are different facts, the same rule `usage_from` keeps for cost.
+    """
+    spec = (row or {}).get("denials_from")
+    if not isinstance(spec, dict) or not isinstance(spec.get("path"), str):
+        return None
+    hits = records(text, spec.get("match"))
+    if not hits:
+        return None
+    raw = dig(hits[-1], spec["path"])
+    if not isinstance(raw, list):
+        return None
+    out = []
+    for d in raw:
+        if not isinstance(d, dict):
+            continue
+        inp = d.get("tool_input") if isinstance(d.get("tool_input"), dict) else {}
+        target = next((str(inp[k]) for k in _DENIAL_TARGET_KEYS if inp.get(k)), None)
+        out.append({"tool": str(d.get("tool_name") or "?"),
+                    "target": target[:200] if target else None})
+    return out
+
+
 def load_runtimes(candidates, strict=False):
     """The capability table, from the first candidate path that exists.
 

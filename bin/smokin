@@ -1151,6 +1151,8 @@ def launch(plan: Plan, t: Task, rts: dict, dry=False):
     pm, pm_src = subagent_model(plan, t)
     wargv = model_argv(row, pm)
     eargv, worker_effort = effort_argv(row, t.effort, pm)
+    dirs, dirs_notes = task_dirs(plan, t)
+    dargv = dir_argv(row, dirs)
     if wargv:
         worker_model = {"model": pm, "source": pm_src}
     elif pm and not RE_MODEL_OK.match(pm):
@@ -1210,6 +1212,14 @@ def launch(plan: Plan, t: Task, rts: dict, dry=False):
            # was always "the runtime's default" and nothing said so.
            "worker_model": worker_model,
            "worker_effort": worker_effort,
+           # WHICH DIRECTORIES OUTSIDE THE PLAN THE WORKER WAS GIVEN, and which owned
+           # paths were not granted and why. Recorded whether or not the row can
+           # pass them: an empty `granted` beside a non-empty `owned` is the
+           # dispatch record saying this worker will be refused its own edits.
+           "add_dirs": {"granted": dirs if dargv else [], "owned": dirs,
+                        "notes": dirs_notes or None,
+                        "how": ("dir_flag" if dargv else
+                                ("this runtime row names no dir_flag" if dirs else None))},
            "env_dropped": renv_dropped or None,
            # WHERE THE CALIBRATION FILE ENDED UP, or why nowhere. Filled in
            # after the dry return, so a dry run reports null and has still
@@ -1355,7 +1365,7 @@ def launch(plan: Plan, t: Task, rts: dict, dry=False):
     (plan.priv / "dispatch" / f"{t.id}.json").write_text(json.dumps(rec, indent=1) + "\n")
     # The persona flag goes BEFORE the dispatch line, which is always last.
     argv = (["bash", wrapper, t.id, "--"] + head.split()
-            + persona_argv(row, plan, t) + wargv + eargv + [line])
+            + persona_argv(row, plan, t) + wargv + eargv + dargv + [line])
     p = subprocess.Popen(argv, cwd=str(plan.root), env=env,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          start_new_session=True)
@@ -1433,6 +1443,121 @@ def model_argv(row: dict, model):
     if not tmpl or not model or not RE_MODEL_OK.match(model):
         return []
     return shlex.split(tmpl.replace("{MODEL}", shlex.quote(model)))
+
+
+# GRILLIN'S DEFINITION of what a task owns — `_owned_paths` in
+# scripts/validate-plan.py — mirrored, not reinvented: backticked paths under
+# `## What you own`, skipping a line that disclaims them or marks them read-only.
+# The gate already makes authors write this list; the runner reading it the
+# same way is what stops "what the gate checked" and "what the worker was given"
+# from becoming two different lists. Keep the two in step.
+RE_OWN_DISCLAIMS = re.compile(
+    r"\b(?:do\s*n[o']?t|does\s*n[o']?t|never|must\s+not|may\s+not|cannot)\s+"
+    r"(?:own|touch|modify|edit|write|change)\b"
+    r"|\bnot\s+(?:yours|owned|your\s+\w+)\b"
+    r"|\bis\s+not\s+yours\b", re.I)
+RE_OWN_CITES = re.compile(
+    r"\bread[\s-]?only\b|\b(?:reference|context)\s+only\b|\bfor\s+(?:reference|context)\b", re.I)
+
+
+def owned_paths(text: str):
+    """Specific paths from '## What you own', as Grillin reads them."""
+    body, in_section, in_fence = [], False, False
+    for ln in text.splitlines():
+        if ln.strip().startswith("```"):
+            in_fence = not in_fence
+            continue
+        if not in_fence and re.match(r"^#+\s", ln):
+            if in_section:
+                break
+            in_section = bool(re.match(r"^#+\s*What you own\b", ln, re.I))
+            continue
+        if in_section and not (RE_OWN_DISCLAIMS.search(ln) or RE_OWN_CITES.search(ln)):
+            body.append(ln)
+    out = set()
+    for span in re.findall(r"`([^`\n]+)`", "\n".join(body)):
+        s = span.strip().rstrip("/")
+        if "/" in s or re.search(r"\.\w{1,5}$", s):
+            out.add(s)
+    return out
+
+
+def task_dirs(plan: "Plan", t: "Task"):
+    """(directories, notes): where a headless worker must be able to WRITE, outside the plan.
+
+    MEASURED, NOT ASSUMED — T1 of cc-332-alignment, Claude Code 2.1.332. A
+    headless worker starts with cwd = the plan root, and a Smokin plan is not
+    the repository its tasks change. Its Edit to a file in that repository was
+    REFUSED ("you haven't granted it yet"), and the run still exited 0 with
+    `subtype: success`; only the envelope's `permission_denials` said so. Read-only
+    git and `rm` there ran. So the worker could do everything except the work.
+
+    THE NARROWEST GRANT THE CONTRACT JUSTIFIES. Claude Code grants directories,
+    a contract owns paths, and the two do not line up, so each owned path is
+    turned into the directory around it — the path itself if it is a directory,
+    else its parent, else the nearest ancestor that exists (a new file in a new
+    folder). Never the repository root unless the contract owns it, and never
+    `/` or $HOME: a task that owns `~/notes.md` does not thereby get the whole
+    home directory, and the note says the path was not granted. A declared
+    `**Worktree:**` is granted whole, because declaring one is the contract
+    saying "this is where I work". Paths inside the plan need nothing.
+    """
+    root = plan.root.resolve()
+    home = Path.home().resolve()
+    cands, notes = [], []
+    if t.worktree:
+        wt = Path(os.path.expanduser(t.worktree))
+        cands.append(wt if wt.is_absolute() else plan.root / wt)
+    try:
+        text = (t.dir / "TASK.md").read_text(errors="replace")
+    except OSError:
+        text = ""
+    for s in sorted(owned_paths(text)):
+        if any(c in s for c in "<>*?{}$"):
+            continue                       # a placeholder or a glob, not a path
+        q = Path(os.path.expanduser(s))
+        if q.is_absolute():
+            cands.append(q)
+    dirs = []
+    for c in cands:
+        c = c.resolve()
+        if c == root or root in c.parents:
+            continue                       # inside the plan: already reachable
+        d = c if c.is_dir() else c.parent
+        while not d.exists() and d != d.parent:
+            d = d.parent
+        if d in (Path("/"), home) or not d.exists():
+            notes.append(f"{c} not granted: the nearest directory that exists is {d}, "
+                         f"which is wider than the contract owns")
+            continue
+        dirs.append(d)
+    # Drop a directory already covered by a broader one in the list.
+    dirs = sorted(set(dirs), key=lambda x: len(x.parts))
+    kept = []
+    for d in dirs:
+        if not any(k == d or k in d.parents for k in kept):
+            kept.append(d)
+    return [str(d) for d in kept], notes
+
+
+def dir_argv(row: dict, dirs):
+    """The optional `dir_flag` row, once per directory, then `--`, or [].
+
+    THE `--` IS THE MEASURED PART. `--add-dir` takes several values, so the
+    dispatch line placed after it is read as one more directory: Claude Code
+    2.1.332 said "... was read as a value of --add-dir, not as a prompt · put a
+    prompt before --add-dir or after --" and exited 1 (T1, run B). The line is
+    always last in the headless argv, so the end-of-options marker goes between
+    the directories and it. A row with no `dir_flag` gets nothing, `--` included,
+    so every other runtime's argv is byte-for-byte what it was.
+    """
+    tmpl = (row or {}).get("dir_flag")
+    if not tmpl or not dirs or "{DIR}" not in tmpl:
+        return []
+    out = []
+    for d in dirs:
+        out += [d if tok == "{DIR}" else tok for tok in shlex.split(tmpl)]
+    return out + ["--"]
 
 
 def effort_argv(row: dict, effort: str, model):

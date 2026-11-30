@@ -261,6 +261,16 @@ def main() -> int:
     except Exception:
         usage = None
 
+    # WHAT THE RUNTIME REFUSED, from the envelope, guarded like `usage`:
+    # instrumentation never breaks a dispatch. A pane has no envelope, so it
+    # reports nothing here rather than a confident empty list.
+    denials = None
+    try:
+        if disp.get("dispatch") != "pane" and transcript:
+            denials = U.denials_from(transcript, row)
+    except Exception:
+        denials = None
+
     receipt = {
         "schema": "smokin.receipt/1",
         "seq": disp["seq"],
@@ -295,6 +305,12 @@ def main() -> int:
     # absence does not.
     if usage:
         receipt["usage"] = usage
+    # ADDITIVE, and present only when the runtime reported: `[]` is "nothing
+    # was refused", absence is "this runtime cannot say". A non-empty list
+    # beside a failed verdict is the difference between "the worker could not"
+    # and "the worker did not".
+    if denials is not None:
+        receipt["permission_denials"] = denials
 
     # 3 · the receipt
     atomic_write(tdir / "RECEIPT.json", json.dumps(receipt, indent=1) + "\n")
@@ -314,6 +330,8 @@ def main() -> int:
     # pass over ledger.jsonl rather than a walk of every task folder — the same
     # reason wall-clock was already derivable from here.
     extra = {"usage": usage} if usage else {}
+    if denials:
+        extra["permission_denials"] = len(denials)
     log(plan, event="emitted", task=task_id, seq=receipt["seq"],
         terminal=terminal, claim=claim, source=source,
         emit_ms=int((time.monotonic() - t0) * 1000), **extra)

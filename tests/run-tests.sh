@@ -405,6 +405,18 @@ else
   cat "$LAB/exitcodes.out"
 fi
 
+# A HEADLESS WORKER COULD DO EVERYTHING EXCEPT THE WORK. Started in the plan
+# directory, its Edit to the repository it was meant to change was refused and
+# the run still exited 0 with `subtype: success` (measured, Claude Code 2.1.332).
+# The grant now reaches it, and the refusal reaches the receipt.
+if python3 "$ROOT/tests/test-dispatch-add-dir.py" > "$LAB/adddir.out" 2>&1; then
+  n=$(count_pass "$LAB/adddir.out")
+  ok "dispatch reach and refusals: $n checks"
+else
+  bad "dispatch reach and refusals" "see below"
+  cat "$LAB/adddir.out"
+fi
+
 echo
 echo "  $pass passed, $fail failed"
 rm -rf "$LAB"
