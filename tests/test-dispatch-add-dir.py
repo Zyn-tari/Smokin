@@ -59,26 +59,49 @@ def chk(label, got, want):
         print(f"  \033[31mFAIL\033[0m  {label} — want {want!r}, got {got!r}")
 
 
+# REPOSITORIES MADE BY GIT (T14). The grant now asks git whether a folder is a
+# work-tree root, so a hand-built `.git` would test the imitation, not git.
+GENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+GENV.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null")
+
+
+def git(*a, cwd=None):
+    r = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main",
+                        *a], cwd=cwd, env=GENV, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise SystemExit(f"fixture git {a}: {r.stderr}")
+    return r.stdout
+
+
+def gitrepo(p):
+    p.mkdir(parents=True, exist_ok=True)
+    git("init", "-q", str(p))
+    git("-C", str(p), "commit", "-q", "--allow-empty", "--no-verify", "-m", "init")
+    return p
+
+
 # A repository OUTSIDE the plan, as in every real plan this tool runs.
-REPO = LAB / "repo"
+REPO = gitrepo(LAB / "repo")
 for d in ("bin", "tests", "secret", "docs"):
     (REPO / d).mkdir(parents=True, exist_ok=True)
-# A .git git itself would recognise: HEAD, objects/, refs/ (an empty .git no longer counts).
-for d in ("objects", "refs", "worktrees/wx"):
-    (REPO / ".git" / d).mkdir(parents=True, exist_ok=True)
-(REPO / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
-(REPO / ".git" / "worktrees" / "wx" / "HEAD").write_text("ref: refs/heads/wx\n")
 (REPO / "bin" / "tool").write_text("x\n")
 OTHER = LAB / "other"
 OTHER.mkdir(exist_ok=True)
-VAULT = LAB / "vault"                     # another repository: a symlink's target
-(VAULT / ".git").mkdir(parents=True, exist_ok=True)
+VAULT = gitrepo(LAB / "vault")            # another repository: a symlink's target
 (VAULT / "key.txt").write_text("k\n")
 (VAULT / "other.txt").write_text("o\n")
 (REPO / "link.txt").symlink_to(VAULT / "key.txt")
-WT = LAB / "worktree-x"                   # a worktree: `.git` is a file there (not "wt": a plan fixture of that name exists)
-WT.mkdir(exist_ok=True)
-(WT / ".git").write_text(f"gitdir: {REPO}/.git/worktrees/wx\n")
+WT = LAB / "worktree-x"                   # a linked worktree: `.git` is a file (not "wt": a plan fixture of that name exists)
+git("-C", str(REPO), "worktree", "add", "-q", "-b", "wx", str(WT))
+# FOLDERS T12'S HAND CHECK ACCEPTED AND GIT DOES NOT (the re-check's G-cases).
+BARE = LAB / "bare.git"
+git("init", "-q", "--bare", str(BARE))
+JUNK_HEAD = gitrepo(LAB / "junk-head")
+(JUNK_HEAD / ".git" / "HEAD").write_text("junk\n")
+FMT99 = gitrepo(LAB / "format-99")
+git("-C", str(FMT99), "config", "core.repositoryformatversion", "99")
+AWAY = gitrepo(LAB / "worktree-away")
+git("-C", str(AWAY), "config", "core.worktree", str(LAB / "other"))
 FAKE_DIR = LAB / "fake-empty-git"         # an empty .git folder
 (FAKE_DIR / ".git").mkdir(parents=True, exist_ok=True)
 FAKE_FILE = LAB / "fake-git-file"         # a .git file pointing nowhere
@@ -92,24 +115,24 @@ LINK_INTO_PLAN = LAB / "link-into-plan"   # the plan `g` is (re)made by grant() 
 LINK_INTO_PLAN.symlink_to(LAB / "g" / "tasks")
 
 
-def task_md(tid, owns, extra=""):
+def task_md(tid, owns, extra="", steps=("1. work",)):
     return "\n".join([
         f"# {tid} — fixture", "", "**Status:** NOT STARTED",
         f"**Owner:** worker-{tid}", "**Blocked by:** — · **Blocks:** —",
         "**Dispatch:** inproc · **Runtime:** `fake`",
         "**Budget:** 60 · **Interrupt:** no · **Watch:** no", extra,
         "", "## What you own", *owns,
-        "", "## Steps", "1. work",
+        "", "## Steps", *steps,
         "", "## Done means", "```", f"test -s tasks/{tid}/FINDINGS.md", "```",
         "", "## Do NOT", "- Do NOT stray."]) + "\n"
 
 
-def mkplan(name, owns, rts, extra="", base=None):
+def mkplan(name, owns, rts, extra="", base=None, steps=("1. work",)):
     p = (base or LAB) / name
     shutil.rmtree(p, ignore_errors=True)
     (p / ".smokin" / "dispatch").mkdir(parents=True)
     (p / "tasks" / "T1").mkdir(parents=True)
-    (p / "tasks" / "T1" / "TASK.md").write_text(task_md("T1", owns, extra))
+    (p / "tasks" / "T1" / "TASK.md").write_text(task_md("T1", owns, extra, steps))
     (p / "PLAN.md").write_text("# plan\n\n| ID | Task | Blocked by |\n|---|---|---|\n| T1 | x | — |\n")
     (p / ".smokin" / "runtimes.json").write_text(json.dumps(rts))
     return p
@@ -118,9 +141,10 @@ def mkplan(name, owns, rts, extra="", base=None):
 print("=== 1 · D31: the declared worktree is the whole grant, and prose is never read ===")
 
 
-def grant(owns, wt=None, base=None):
-    p = mkplan("g", owns, {"fake": {"headless": "bash w.sh"}},
-               extra=f"**Worktree:** {wt}" if wt is not None else "", base=base)
+def grant(owns, wt=None, base=None, extra=None, steps=("1. work",)):
+    if extra is None:
+        extra = f"**Worktree:** {wt}" if wt is not None else ""
+    p = mkplan("g", owns, {"fake": {"headless": "bash w.sh"}}, extra=extra, base=base, steps=steps)
     plan = S.Plan(p)
     return S.task_dirs(plan, plan.tasks["T1"])
 
@@ -145,8 +169,7 @@ chk("SILENT CONTROL: a clean grant carries no note", n, [])
 # two readings coincide, and the check would prove nothing.)
 DEEP = OTHER / "deep"
 DEEP.mkdir(exist_ok=True)
-CALIB_WT = LAB / "calib-wt"
-CALIB_WT.mkdir(exist_ok=True)
+CALIB_WT = gitrepo(LAB / "calib-wt")      # the copy goes only where the grant would (T14)
 here = os.getcwd()
 os.chdir(DEEP)
 try:
@@ -159,7 +182,7 @@ finally:
     os.chdir(here)
 chk("a relative worktree resolves against the PLAN, whatever the runner's cwd", d, [str(REPO)])
 chk("...and the calibration copy lands in that same plan-relative worktree",
-    (calib.get("placed"), calib.get("path")), (True, str(p / ".." / "calib-wt" / "CLAUDE.md")))
+    (calib.get("placed"), calib.get("path")), (True, str(CALIB_WT / "CLAUDE.md")))
 
 for label, wt, frag in [
         ("`none`", "none", "which is no worktree"),
@@ -171,10 +194,19 @@ for label, wt, frag in [
         ("a folder outside any repository", str(OTHER), "not the root"),
         ("an empty `.git` folder", str(FAKE_DIR), "not the root"),
         ("a `.git` file pointing nowhere", str(FAKE_FILE), "not the root"),
+        ("a bare repository", str(BARE), "not the root"),
+        ("a repository whose HEAD is junk", str(JUNK_HEAD), "not the root"),
+        ("repository format 99", str(FMT99), "not the root"),
+        ("a repository whose core.worktree is elsewhere", str(AWAY), "not the root"),
+        ("an unreadable place — no raise", "/root/smokin-test-wt", "not granted"),
+        ("a 300-character name — no raise", "/tmp/" + "n" * 300, "not granted"),
         ("the plan itself", ".", "inside the plan"),
         ("$HOME", str(Path.home()), "/ or $HOME"),
         ("/", "/", "/ or $HOME")]:
-    d, n = grant([], wt=wt)
+    try:
+        d, n = grant([], wt=wt)
+    except Exception as e:                 # R3: a raise here would end a real tick
+        d, n = f"raised {type(e).__name__}", []
     chk(f"refused: {label} — granted nothing", d, [])
     chk(f"...and the note says why ({frag!r})", any(frag in x for x in n), True)
 
@@ -190,6 +222,62 @@ chk("...and the note says so — the re-check found this one silent",
 d, n = grant([], wt=str(LINK_TO_OTHER))
 chk("a symlink resolving outside any repository is not granted", d, [])
 
+# NEVER RAISES (T14, R3): a NUL byte in the field raised ValueError out of T12's
+# task_dirs, and launch() would have ended the tick for every task.
+try:
+    d, n = grant([], wt="/tmp/a\x00b")
+    raised = None
+except Exception as e:
+    d, n, raised = None, [], type(e).__name__
+chk("R3: a NUL byte in the worktree raises nothing and grants nothing", (raised, d), (None, []))
+
+# WIDER THAN $HOME (T14, D5): with HOME inside a repository, T12 granted the
+# repository's root, which contains HOME.
+(REPO / "home-inside").mkdir(exist_ok=True)
+old_home = os.environ.get("HOME")
+os.environ["HOME"] = str(REPO / "home-inside")
+try:
+    d, n = grant([], wt=str(REPO))
+finally:
+    os.environ["HOME"] = old_home
+chk("D5: a repository that CONTAINS $HOME is not granted", d, [])
+chk("...and the note says it is above $HOME", any("or above it" in x for x in n), True)
+
+# THE FIELD IS THE HEADER'S (T14, N3). Each of these granted under T12: an
+# unanchored match, anywhere in the file, first one wins.
+for label, kw in [
+        ("a Steps line 'Do NOT set **Worktree:** …'",
+         {"steps": (f"1. Do NOT set `**Worktree:** {REPO}` — it is the main checkout.",)}),
+        ("'T3 declares **Worktree:** …' in the header's prose",
+         {"extra": f"T3 declares **Worktree:** {REPO}"}),   # ends on a bare path: only anchoring refuses it
+        ("a fenced example in the header", {"extra": f"```\n**Worktree:** {REPO}\n```"}),
+        ("a `>` quote", {"extra": f"> **Worktree:** {REPO}"}),
+        ("a multi-line HTML comment", {"extra": f"<!-- example:\n**Worktree:** {REPO}\n-->"}),
+        ("an empty field with a path on the next line", {"extra": f"**Worktree:**\n{REPO}"}),
+        ("a field line in a body section, below the header",
+         {"steps": ("1. work", "", "## Notes", f"**Worktree:** {REPO}")})]:
+    d, n = grant([], **kw)
+    chk(f"N3: {label} grants nothing", d, [])
+d, n = grant([], extra=f"**Worktree:** {WT}",
+             steps=(f"1. Never use `**Worktree:** {REPO}`.",))
+chk("N3: prose naming another worktree below the real field does not displace it", d, [str(WT)])
+d, n = grant([], extra=f"**Worktree:** {WT}\n**Worktree:** {REPO}")
+chk("N3: a header that declares two worktrees grants neither...", d, [])
+chk("...and the note says it was not guessed", any("2 times" in x for x in n), True)
+d, n = grant([], extra=f"**Branch:** `t1/x` · **Worktree:** `{REPO}`")
+chk("Grillin's template shape (`**Branch:** … · **Worktree:** `…``) is read", d, [str(REPO)])
+
+# THE CLAIM IS KEYED THE SAME WAY (T14): plan-relative, from any cwd.
+os.chdir(DEEP)
+try:
+    p = mkplan("g", [], {"fake": {"headless": "bash w.sh"}}, extra="**Worktree:** ../repo")
+    plan = S.Plan(p)
+    claim = S.worktree_claim_path(plan, plan.tasks["T1"])
+finally:
+    os.chdir(here)
+chk("a worktree claim resolves against the plan, not the cwd", claim, os.path.realpath(REPO))
+
+
 # A PLAN THAT LIVES INSIDE ITS OWN REPOSITORY — the common case — may name that
 # repository's root: the grant contains the plan, and that is fine.
 d, n = grant([], wt=str(REPO), base=REPO / "plans")
@@ -203,11 +291,17 @@ def headless_argv(rts):
     p = mkplan("argv", [f"`{REPO}/bin/tool`"], rts, extra=f"**Worktree:** {REPO}")
     cap = {}
 
-    class FakePopen:
-        def __init__(self, argv, **kw):
-            cap["argv"] = list(argv)
-            self.pid = 4242
     real = S.subprocess.Popen
+
+    class _Launched:
+        pid = 4242
+
+    def FakePopen(argv, **kw):
+        # git PASSES THROUGH: the grant asks it whether the worktree is a root.
+        if list(argv)[:1] == ["git"]:
+            return real(argv, **kw)
+        cap["argv"] = list(argv)
+        return _Launched()
     S.subprocess.Popen = FakePopen
     try:
         plan = S.Plan(p)
@@ -278,12 +372,12 @@ LEAKS = [
     ("Bash", {"command": "API_KEY=sk-SECRET-0123 curl https://x"}, "command (37 chars)"),
     ("Bash", {"command": "PGPASSWORD='SECRET' psql"}, "command (24 chars)"),
     ("Monitor", {"command": "cat>.env<<<SECRET"}, "command (17 chars)"),
-    ("WebFetch", {"url": "https://user:SECRET@host.test/x"}, "https://host.test"),
+    ("WebFetch", {"url": "https://user:SECRET@host.test/x"}, "https://(host withheld: '@' in the URL)"),
     ("WebFetch", {"url": "https://host.test/tok/SECRET/x?a=SECRET#SECRET"}, "https://host.test"),
     ("WebFetch", {"url": "data:text/plain,SECRET"}, "data:"),
     ("Grep", {"pattern": "SECRET-[0-9]+"}, "pattern (13 chars)"),
     ("mcp__db__run", {"query": "INSERT INTO t VALUES('SECRET')"}, "query (30 chars)"),
-    ("mcp__api__get", {"path": "/v1?token=SECRET"}, "/v1"),
+    ("mcp__api__get", {"path": "/v1?token=SECRET"}, "path (16 chars)"),
     ("Edit", {"file_path": {"nested": "SECRET"}}, None),
 ]
 env_leaks = json.dumps({"type": "result", "permission_denials": [
@@ -291,6 +385,37 @@ env_leaks = json.dumps({"type": "result", "permission_denials": [
     for i, (tool, inp, _) in enumerate(LEAKS)]})
 dl = U.denials_from(env_leaks, row) or []
 chk("N4: none of the re-check's ten payloads reaches the receipt", "SECRET" in json.dumps(dl), False)
+# T13'S PAYLOADS, through the path fields and the URL parse (T13/RECHECK.md, N4).
+LEAKS2 = [
+    ("Read", {"file_path": "postgres://u:SECRET@host/db"}),
+    ("Read", {"file_path": "https://u:SECRET@github.com/o/r"}),
+    ("Read", {"file_path": "data:text/plain,SECRET"}),
+    ("Read", {"file_path": "/v1;token=SECRET"}),
+    ("Read", {"file_path": "/v1%3Ftoken=SECRET"}),
+    ("Read", {"file_path": "/v1&token=SECRET"}),
+    ("Grep", {"path": 'select(.pw=="SECRET")'}),
+    ("Read", {"file_path": "//u:SECRET@srv/share"}),
+    ("mcp__x__y", {"path": "/v1/token/SECRET"}),
+    ("WebFetch", {"url": "https://SECRET/part@github.com"}),
+    ("WebFetch", {"url": "SECRET:x@host/r"}),
+    ("WebFetch", {"url": "https://SECRET#@github.com"}),
+    ("WebFetch", {"url": "https://SECRET?@github.com"}),
+]
+env2 = json.dumps({"type": "result", "permission_denials": [
+    {"tool_name": tool, "tool_input": inp} for tool, inp in LEAKS2]})
+dl2 = U.denials_from(env2, row) or []
+leaked = [LEAKS2[i][1] for i, x in enumerate(dl2) if "secret" in json.dumps(x).lower()]
+chk("N4: none of T13's thirteen path- and URL-shaped payloads reaches the receipt", leaked, [])
+dl3 = U.denials_from(json.dumps({"type": "result", "permission_denials": [
+    {"tool_name": "Read", "tool_input": {"file_path": "/srv/" + "p" * 300}},
+    {"tool_name": "WebFetch", "tool_input": {"url": "https://" + "h" * 150 + ".test/x"}},
+    {"tool_name": "Edit", "tool_input": {"file_path": "/repo/src/a b,c+d~.py"}}]}), row) or [{}, {}, {}]
+chk("a file tool's plain path is capped at 200", len(dl3[0].get("target") or ""), 200)
+chk("a URL's host is capped at 100", len((dl3[1].get("target") or "").split("://", 1)[-1]), 100)
+chk("SILENT CONTROL: a file tool's plain path is kept whole", dl3[2].get("target"), "/repo/src/a b,c+d~.py")
+dl4 = U.denials_from(json.dumps({"type": "result", "permission_denials": [
+    {"tool_name": "Read", "tool_input": {"file_path": "https://example.test/x?k=v"}}]}), row) or [{}]
+chk("a URL in a path field is read as a URL — scheme and host", dl4[0].get("target"), "https://example.test")
 for (tool, inp, want), got in zip(LEAKS, dl):
     if want is not None:
         chk(f"...{tool} {next(iter(inp))} → {want!r}", got.get("target"), want)
@@ -344,6 +469,73 @@ code, rc, argv = run_e2e("e2e-inert", {"fake": {"headless": "bash w.sh"}}, ENV_D
 chk("SILENT CONTROL end to end: a row with neither key writes no permission_denials",
     "permission_denials" in rc, False)
 chk("...and its worker got no --add-dir", "--add-dir" in argv, False)
+
+# D1 (T13): A REFUSED PAYLOAD THROUGH `result`. With nothing to lift — an empty
+# result, an error envelope with no `result` key — the old fallback was the
+# transcript tail, which for an envelope runtime IS the envelope.
+D1_SECRET = "sk-D1-PAYLOAD-SECRET"
+DEN = [{"tool_name": "Write", "tool_input": {"file_path": "/repo/.env", "content": f"KEY={D1_SECRET}"}}]
+TORN = json.dumps({"type": "result", "subtype": "success", "result": "", "permission_denials": DEN})
+for label, tr in [
+        ('result: ""', json.dumps({"type": "result", "subtype": "success", "result": "",
+                                  "permission_denials": DEN})),
+        ("error_max_turns, no result key", json.dumps({"type": "result", "subtype": "error_max_turns",
+                                                       "permission_denials": DEN})),
+        ("a torn envelope, its tail on the next line", "prose first\n" + TORN[:70] + "\n" + TORN[70:]),
+        ("an envelope run on after prose on one line", "warning: slow disk" + TORN)]:
+    pe = LAB / "d1-emit"
+    shutil.rmtree(pe, ignore_errors=True)
+    (pe / ".smokin" / "dispatch").mkdir(parents=True)
+    (pe / "tasks" / "T1" / ".smokin").mkdir(parents=True)
+    (pe / "tasks" / "T1" / "FINDINGS.md").write_text("ok\n")
+    (pe / "tasks" / "T1" / ".smokin" / "transcript.log").write_text(tr + "\n")
+    (pe / ".smokin" / "dispatch" / "T1.json").write_text(json.dumps({
+        "run": "r", "seq": "r:T1:1", "task": "T1", "attempt": 1, "dispatch": "inproc",
+        "runtime": "fake", "started": "2026-01-01T00:00:00Z", "started_ns": 1,
+        "started_epoch": 1, "budget_s": 60}))
+    (pe / ".smokin" / "runtimes.json").write_text(json.dumps(FULL))
+    subprocess.run([sys.executable, str(ROOT / "bin" / "smokin-emit"), "T1", "test"],
+                   input='{"terminal":"ok","exit":0}', text=True, capture_output=True,
+                   env={"SMOKIN_PLAN": str(pe), "PATH": "/usr/bin:/bin"})
+    rr = json.loads((pe / "tasks" / "T1" / "RECEIPT.json").read_text())
+    chk(f"D1: emitter, {label} — the payload is nowhere in the receipt", D1_SECRET in json.dumps(rr), False)
+    chk("...and `result` says where the transcript is", "transcript.log" in (rr.get("result") or ""), True)
+TAIL30 = [f"line {i}" for i in range(29)] + ['{"a": 1}']
+chk("SILENT CONTROL: a row with no envelope keeps the 20-line tail, JSON-looking lines included",
+    U.fallback_result("\n".join(TAIL30), {}).splitlines(), TAIL30[-20:])
+# TORN PIECES, each carrying the secret and each caught by ONE mark only, so no
+# mark hides behind another (probe shape nine).
+for label, frag in (('a value\'s closing `"}`', f'KEY={D1_SECRET}"}}]}}'),
+                    ('a `"key":` pair', f'{D1_SECRET}", "x": 1'),
+                    ('a record torn after `{"`', f'note {{"{D1_SECRET}')):
+    chk(f"D1: a torn piece marked only by {label} is not copied",
+        D1_SECRET in U.fallback_result("prose\n" + frag, FULL["fake"]), False)
+chk("...and an envelope row keeps the prose before the envelope",
+    U.fallback_result("worker said this\n" + TORN, FULL["fake"]).splitlines()[1:], ["worker said this"])
+# THE REAPER, the second place the tail became an envelope: a worker past its
+# budget with no receipt, whose transcript is an envelope with nothing to lift.
+pr = LAB / "d1-reap"
+shutil.rmtree(pr, ignore_errors=True)
+(pr / ".smokin" / "dispatch").mkdir(parents=True)
+(pr / "tasks" / "T1" / ".smokin").mkdir(parents=True)
+(pr / "tasks" / "T1" / "TASK.md").write_text(task_md("T1", []))
+(pr / "PLAN.md").write_text("# plan\n\n| ID | Task | Blocked by |\n|---|---|---|\n| T1 | x | — |\n")
+(pr / "tasks" / "T1" / ".smokin" / "transcript.log").write_text(json.dumps(
+    {"type": "result", "subtype": "error_during_execution", "permission_denials": [
+        {"tool_name": "Write", "tool_input": {"content": D1_SECRET}}]}) + "\n")
+(pr / ".smokin" / "runtimes.json").write_text(json.dumps(FULL))
+rec0 = {"run": "r", "seq": "r:T1:1", "task": "T1", "attempt": 1, "dispatch": "inproc",
+        "runtime": "fake", "started": "2026-01-01T00:00:00Z", "started_ns": 1,
+        "started_epoch": 1, "budget_s": 1, "pid_or_pane": None}   # no monotonic stamp: wall time, decades over
+(pr / ".smokin" / "dispatch" / "T1.json").write_text(json.dumps(rec0))
+try:
+    S.reap(S.Plan(pr))
+except Exception as e:
+    print(f"  (reap raised {type(e).__name__}: {e})")
+rp = pr / "tasks" / "T1" / "RECEIPT.json"
+rr = json.loads(rp.read_text()) if rp.is_file() else {}
+chk("D1: the reaper wrote a receipt for the over-budget worker", rr.get("source"), "reaper")
+chk("...and the payload is nowhere in it", D1_SECRET in json.dumps(rr), False)
 
 EMIT = ROOT / "bin" / "smokin-emit"
 pp = LAB / "pane-emit"

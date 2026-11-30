@@ -1,5 +1,35 @@
 # Changelog
 
+## Unreleased — the header's worktree · 2026-11-30
+
+The fresh re-check of the release below (cc-332-alignment T13) held **8 of 17**. D32: answer all of it.
+
+- **The `**Worktree:**` is the header's** (N3). T12 matched it anywhere in TASK.md, first match winning,
+  so a prose line set the grant — "no prose is read" was false. Now: header block only, outside
+  fences, comments and quotes, as a `·` segment starting with the field; two declarations grant nothing.
+- **git decides what a work tree is** (row T2): `rev-parse --show-toplevel` run in the folder must name
+  it. A repository containing `$HOME` is refused (D5). Nothing raises (R3).
+- **The calibration copy obeys the grant** (D2) and never writes through a symlink; the worktree claim
+  resolves plan-relative.
+- **No payload through `result`** (D1): with nothing to lift from an envelope, the emitter and the
+  reaper write a sentence pointing at the transcript, never its tail.
+- **Refusal targets** (N4): a path only for a file tool, only in a plain alphabet; a URL with an `@`
+  after the scheme withholds its host; unknown schemes keep nothing; host capped.
+- **Mode** (N5): `-pn` clusters, `--permission-prompt-tool` and `--max-turns`, pane strings stop at a shell
+  operator, `$MODE` is unresolved, and the record says settings can override the requested mode.
+- **Stop hook** (R5, D4, D8): the payload is read straight from the pipe, nothing written; no
+  `grep -q` on a pipe under `pipefail`; the tally is read byte-wise; a byte-order mark is accepted.
+- **Aliases** (D6): dated and unprefixed ids name one model; `inherit` names none.
+- **Not solved, documented:** a directory swapped for a link between check and launch (D3); a token as
+  a plain path segment of a file tool; the worker's own prose echoing a payload; settings overriding a
+  requested mode.
+
+Harnesses: add-dir 120, permission mode 47, model 36, stop hook 34, calibration 39, serialisation 27.
+The plan's `tools/t14-mutrun.sh`: 77 mutants across six harnesses, silent control on all six. Run 1 had
+one survivor and three kills for the wrong reason — each a check masked by a sibling rule (the
+segment anchor hid the header boundary; the bare-path rule hid the anchor; a harness crash hid the
+NUL check; a payload under the write cap hid the temp-file check); each fixture was isolated.
+
 ## Unreleased — the grant is the worktree · 2026-11-30
 
 A fresh re-check of the answers below (cc-332-alignment T8/RECHECK.md, Opus 5.5 at high) found

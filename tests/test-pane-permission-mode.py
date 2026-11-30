@@ -96,6 +96,23 @@ chk("N5: an argv LIST is read as launched — no re-splitting of a value with sp
 chk("SILENT CONTROL: a mode after a value-taking flag's value IS read",
     pm(VF, H + "--model opus --permission-mode plan")["mode"], "plan")
 
+# THE RE-CHECK OF T12 (T13/RECHECK.md, N5), each against the CLI's Stop payload.
+VN = dict(R, value_flags=["-n", "--permission-prompt-tool"])
+chk("N5: a short cluster ending in a value flag (-pn) takes its value — CLI ran acceptEdits",
+    pm(VN, H + "-pn --dangerously-skip-permissions")["mode"], "acceptEdits")
+chk("N5: --permission-prompt-tool takes a value — CLI ran acceptEdits",
+    pm(VN, H + "--permission-prompt-tool --permission-mode=plan")["mode"], "acceptEdits")
+for label, cmd in (("`auto; true`", "claude --permission-mode auto; true"),
+                   ("a comment", "claude --permission-mode auto # --permission-mode plan"),
+                   ("`&& echo`", "claude --permission-mode auto && echo --permission-mode plan"),
+                   ("a pipe", "claude --permission-mode auto | tee --permission-mode=plan")):
+    chk(f"N5: a pane string is read to its first shell operator — {label}", pm(R, cmd)["mode"], "auto")
+u = pm(R, "claude --permission-mode $MODE x")
+chk("N5: a mode that is a shell expansion is recorded as unresolved, not as '$MODE'",
+    (u["mode"], "unresolved" in u["source"]), (None, True))
+chk("N5: a read mode says settings can override it, and the record cannot see them",
+    "disableAutoMode" in pm(R, "claude --permission-mode auto x")["source"], True)
+
 
 print("\n=== 2 · both dispatch paths record it, before the launch ===")
 
@@ -191,6 +208,15 @@ chk("...and it is not bypassPermissions", pane_mode != "bypassPermissions", True
 chk("...it is auto, what panes have run in since 2.1.284", pane_mode, "auto")
 chk("the headless row still reads as acceptEdits", pm(tpl, tpl["headless"])["mode"], "acceptEdits")
 chk("the row's note says why", "2.1.284" in (tpl.get("permission_note") or ""), True)
+# EVERY LISTED FLAG, ONE AT A TIME: the re-check removed `-n`, `--agent` and
+# `--effort` from the row singly and no check noticed (T13, D7).
+# Checked against a list read from `claude --help` here, so dropping a flag from
+# the row is caught, not just a flag that is listed and mis-read.
+HELP_REQUIRED = ["--agent", "--agents", "--append-system-prompt", "--effort", "--model", "-n", "--name",
+                 "--output-format", "--settings", "--system-prompt", "--permission-prompt-tool", "--max-turns"]
+bad = [vf for vf in HELP_REQUIRED
+       if pm(tpl, tpl["headless"] + f" {vf} --dangerously-skip-permissions")["mode"] != "acceptEdits"]
+chk("value_flags: each required-value flag keeps its value from being read as a flag", bad, [])
 chk("the shipped row's value_flags keep a swallowed --dangerously-skip-permissions out",
     pm(tpl, tpl["headless"] + " --append-system-prompt --dangerously-skip-permissions")["mode"],
     "acceptEdits")

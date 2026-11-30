@@ -60,15 +60,16 @@ def stub(verdict_lines):
     (STUB / "smokin").chmod(0o755)
 
 
-def hook(payload, extra_env=None, cwd=None):
+def hook(payload, extra_env=None, cwd=None, prefix=""):
     # HERMETIC (T8, N8). The first version passed os.environ through, so a caller
     # with SMOKIN_VERIFY_ON_STOP=0 made the hook exit early, and the controls
     # below then passed by comparing two EMPTY strings.
     env = {k: v for k, v in os.environ.items() if not k.startswith("SMOKIN_")}
     env.update(PATH=f"{STUB}:{os.environ['PATH']}", SMOKIN_PLAN=str(PLAN), SMOKIN_VERIFY_ON_STOP="1")
     env.update(extra_env or {})
-    r = subprocess.run(["bash", str(HOOK)], input=payload.encode("utf-8"), capture_output=True,
-                       env=env, timeout=60, cwd=cwd)
+    data = payload if isinstance(payload, bytes) else payload.encode("utf-8")
+    argv = ["bash", "-c", f'{prefix} bash "$0"', str(HOOK)] if prefix else ["bash", str(HOOK)]
+    r = subprocess.run(argv, input=data, capture_output=True, env=env, timeout=60, cwd=cwd)
     raw_bytes = r.stdout.strip()
     try:
         out = raw_bytes.decode("utf-8")              # strict: invalid UTF-8 is a failure
@@ -155,6 +156,31 @@ chk("N7: a task folder `T€1` and a tally cut inside an em dash still give vali
     (rc, ok), (0, True))
 chk("...with the id's ASCII kept and the caveat present",
     ("T1" in msg, "1 still running" in msg), (True, True))
+
+print("\n=== 2d · the re-check of T12 (T13/RECHECK.md): a failed write, long output, odd bytes ===")
+stub(["  verdict  T1  PASS", "1 of 1 verified · see PROGRESS.md"])
+BIGP = json.dumps({"hook_event_name": "Stop", "last_assistant_message": "z" * 50_000,
+                   "background_tasks": [RUNNING]})          # over the 8 KiB write cap below
+rc, msg, ok, _ = hook(BIGP, prefix="ulimit -f 8;")
+chk("R5: with file writes capped (as a full disk) the caveat survives — nothing is written",
+    (rc, "1 still running: shell" in msg), (0, True))
+rc, msg, ok, _ = hook(b"\xef\xbb\xbf" + payload([RUNNING]).encode())
+chk("D8: a payload with a byte-order mark keeps the caveat", "1 still running: shell" in msg, True)
+for n in (70_000, 200_000):
+    stub(["  verdict  T1  REFUTED"] + ["x" * 99] * (n // 100) + ["0 of 1 verified · see PROGRESS.md"])
+    rc, msg, ok, _ = hook(payload([]))
+    chk(f"D4: {n:,} bytes of verify output still speak, REFUTED included (no grep -q SIGPIPE)",
+        (rc, "REFUTED" in msg), (0, True))
+(STUB / "smokin").write_bytes(b"#!/bin/bash\nprintf '  verdict  T1  PASS\\n1 of 1 verified \\xff see PROGRESS.md\\n'\n")
+rc, msg, ok, _ = hook(payload([]), {"LC_ALL": "C.UTF-8"})
+chk("D8: an invalid byte in the tally does not lose the tally (byte-wise grep)",
+    (ok, "1 of 1 verified" in msg), (True, True))
+stub(["  verdict  T1  PASS", "1 of 1 verified — see PROGRESS.md"])
+rc, msg, ok, _ = hook(payload([]))
+chk("an em dash in the tally comes back whole", "1 of 1 verified — see PROGRESS.md" in msg, True)
+stub(["  verdict  T1  PASS", "1 of 1 verified " + "y" * 1000])
+rc, msg, ok, _ = hook(payload([]))
+chk("the tally is cut at 300 bytes", ("y" * 250 in msg, "y" * 300 in msg), (True, False))
 
 print("\n=== 3 · the notes that ride with it ===")
 deb = (ROOT / "bin" / "smokin-debrief").read_text()

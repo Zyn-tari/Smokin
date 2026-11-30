@@ -238,7 +238,9 @@ def main() -> int:
         except Exception:
             result = None
     if not result and transcript:
-        result = "\n".join(transcript.splitlines()[-20:])
+        # NOT THE ENVELOPE (T14, the re-check's D1): for a row that declares one,
+        # the 20-line tail IS the envelope — a refused call's input included.
+        result = U.fallback_result(transcript, row)
     result = (result or "")[:RESULT_MAX]
 
     # Instrumentation never breaks a dispatch. A receipt withheld because a

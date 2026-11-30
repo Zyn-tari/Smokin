@@ -174,7 +174,6 @@ RE_READER = re.compile(r"^\*\*Reader:\*\*\s*([a-z]+)", re.M | re.I)
 # same degradation the common case already takes, since 11 of 20 shipped
 # TASK.md declare no `**Agent:**` at all.
 RE_AGENT_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$")
-RE_WORKTREE_T = re.compile(r"\*\*Worktree:\*\*\s*(.+?)\s*$", re.M | re.I)
 
 # WHO IS A PERSON — AND THE ANSWER IS GRILLIN'S, NOT OURS. Grillin's gate already
 # decides this (`is_human_owned` in scripts/validate-plan.py) because two of its
@@ -370,12 +369,10 @@ class Task:
         self.reader = field(RE_READER, t).strip().lower()
         # THE DIRECTORY, because that is what git actually excludes on. Grillin's
         # worktree-disjoint reads the same field; this is the runtime half.
-        # `or w`: a bare `/` stays `/` — stripped to "" it read as no worktree
-        # at all, and the refusal named the wrong reason (T12).
-        w = field(RE_WORKTREE_T, t).strip().strip("`")
-        self.worktree = w.rstrip("/") or w
-        if self.worktree.startswith("<") or not self.worktree:
-            self.worktree = ""          # an unfilled template placeholder is not one
+        # READ FROM THE HEADER ONLY (T14): an unanchored match anywhere in the
+        # file let a prose line set the grant. `header_worktree` says why when
+        # there is none — including a header that declares two.
+        self.worktree, self.worktree_why = header_worktree(t)
         # Set from this file alone. `Plan` widens it afterwards when PLAN.md
         # declares human workers — a plan-level declaration cannot be seen from
         # inside one task, and guessing at job titles is what Grillin already
@@ -1459,45 +1456,145 @@ def model_argv(row: dict, model):
 # Only a bare path is a path. `none`, a dash, a path followed by "(branch t1)" —
 # anything with whitespace or a backtick left in it — is not one, and saying so
 # beats reading `plan/none` as a directory (the re-check's R2).
-WORKTREE_NONE = {"none", "-", "—", "–", "n/a", "na", "no"}
+WORKTREE_NONE = {"none", "-", "—", "–", "n/a", "na", "no", "null", "tbd", "--", "(none)", "none."}
+
+
+def header_worktree(text: str):
+    """(value, why): the `**Worktree:**` the task's HEADER declares, or ("", why).
+
+    THE FIELD IS THE HEADER'S, NOT THE PROSE'S (T14, cc-332-alignment). T12 read it
+    with an unanchored regex that took the first match anywhere in TASK.md, so
+    "Do NOT set `**Worktree:** repo`" in a Steps list granted the main checkout,
+    "T3 declares **Worktree:** wt3" granted another task's worktree, and an empty
+    field took a path from the line below — the re-check measured every one. D31
+    says no prose is read; this is what makes that true. A declaration counts only:
+      - in the header block, before the first `##` heading;
+      - outside a code fence, an HTML comment and a `>` quote;
+      - as a `·`-separated segment that STARTS with `**Worktree:**` — Grillin's
+        template puts it after `**Branch:** … ·`;
+      - on that one line: the value never continues onto the next.
+    Two declarations are not resolved by picking one: no grant, and a note.
+    """
+    found, in_fence, in_comment = [], False, False
+    for ln in text.splitlines():
+        s = ln.strip()
+        if in_comment:
+            if "-->" in s:
+                in_comment = False
+            continue
+        if s.startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        if s.startswith("<!--"):
+            in_comment = "-->" not in s[4:]
+            continue
+        if re.match(r"#{2,}\s", s):
+            break
+        # Each `·`-separated segment must itself START with the field: a quote
+        # (`> **Worktree:**`), a sentence ("T3 declares **Worktree:** …") or a
+        # field mid-segment never does.
+        for seg in s.split("·"):
+            seg = seg.strip()
+            m = re.match(r"\*\*Worktree:\*\*[ \t]*(.*)$", seg, re.I)
+            if m:
+                found.append(m.group(1).strip())
+    if not found:
+        return "", "the task declares no **Worktree:**"
+    if len(found) > 1:
+        return "", (f"the task's header declares **Worktree:** {len(found)} times — "
+                    f"which one is meant is not guessed")
+    v = found[0]
+    if len(v) > 2 and v.startswith("`") and v.endswith("`") and v.count("`") == 2:
+        v = v[1:-1]
+    v = v.rstrip("/") or v               # a bare `/` stays `/` (T12)
+    if v.startswith("<"):
+        return "", "the **Worktree:** is an unfilled template placeholder"
+    if not v:
+        return "", "the task declares an empty **Worktree:**"
+    return v, None
 
 
 def worktree_path(plan: "Plan", t: "Task"):
     """(Path or None, why): the task's declared worktree, plan-relative, not yet checked."""
     raw = (t.worktree or "").strip()
     if not raw:
-        return None, "the task declares no **Worktree:**"
+        return None, getattr(t, "worktree_why", None) or "the task declares no **Worktree:**"
     if raw.lower() in WORKTREE_NONE:
         return None, f"the task declares **Worktree:** {raw!r}, which is no worktree"
     if any(c.isspace() or c == "`" for c in raw):
         return None, (f"**Worktree:** {raw[:80]!r} is not a bare path — a path and nothing "
                       f"else on the line, no spaces")
-    p = Path(os.path.expanduser(raw))
-    return (p if p.is_absolute() else plan.root / p), None
+    try:
+        p = Path(os.path.expanduser(raw))
+        return (p if p.is_absolute() else plan.root / p), None
+    except (OSError, ValueError) as e:
+        return None, f"**Worktree:** {raw[:80]!r} is not a usable path ({type(e).__name__})"
 
 
 def _git_root_itself(d: Path):
-    """True when `d` itself holds a `.git` that git would recognise — no walking up.
+    """(True, None) when git itself says `d` is the top of a non-bare work tree, else (False, why).
 
-    A `.git` DIRECTORY must carry HEAD, objects/ and refs/; a `.git` FILE (a
-    linked worktree) must point, by `gitdir:`, at a directory that carries HEAD.
-    The re-check (cc-332-alignment T8) had an empty `.git` folder and a `.git`
-    file pointing nowhere both pass the old test, which only asked whether the
-    name existed.
+    ASK GIT, DO NOT IMITATE IT (T14). T12 read `.git` by hand — HEAD, objects/,
+    refs/, a `gitdir:` line — and the re-check found eleven folders that passed
+    it and that git refuses or places elsewhere: junk HEAD, `core.bare=true`,
+    repository format 99, an unparseable config, `core.worktree` pointing away,
+    and five `.git` files git rejects. So git answers: `rev-parse --show-toplevel`
+    run IN `d`, with every inherited GIT_* variable dropped, must succeed and name
+    `d` itself. That one answer covers the rest: a bare repository has no top
+    level (git fails), a subfolder or a `core.worktree` elsewhere names another
+    one. Anything else — including git missing or refusing an unsafe directory —
+    grants nothing, which is the loud direction.
     """
-    g = d / ".git"
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     try:
-        if g.is_dir() and not g.is_symlink():
-            return (g / "HEAD").is_file() and (g / "objects").is_dir() and (g / "refs").is_dir()
-        if g.is_file() and not g.is_symlink():
-            first = g.read_text(errors="replace").splitlines()[:1]
-            if first and first[0].startswith("gitdir:"):
-                target = Path(os.path.expanduser(first[0][7:].strip()))
-                target = target if target.is_absolute() else d / target
-                return (target / "HEAD").is_file()
-    except OSError:
-        pass
-    return False
+        r = subprocess.run(["git", "-C", str(d), "rev-parse", "--show-toplevel"],
+                           capture_output=True, text=True, timeout=15, env=env,
+                           stdin=subprocess.DEVNULL)
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        return False, f"git could not be asked ({type(e).__name__})"
+    if r.returncode != 0 or not r.stdout.strip():
+        msg = (r.stderr.strip().splitlines() or ["no answer"])[0][:160]
+        return False, f"git says: {msg}"
+    try:
+        top = Path(os.path.realpath(r.stdout.strip()))
+    except (OSError, ValueError):
+        return False, "git named an unusable top level"
+    if top != d:
+        return False, f"git places its work tree at {top}, not here"
+    return True, None
+
+
+def worktree_checked(plan: "Plan", t: "Task"):
+    """(real Path or None, why, declared Path or None): the worktree the grant AND the
+    calibration copy may use, or why neither may. Never raises (T14: three values —
+    an unreadable parent, a 300-character name, a NUL byte — raised out of T12's
+    `task_dirs`, and `launch` would have ended the tick for every task)."""
+    wt, why = worktree_path(plan, t)
+    if wt is None:
+        return None, why, None
+    try:
+        root = Path(os.path.realpath(plan.root))
+        home = Path(os.path.realpath(Path.home()))
+        real = Path(os.path.realpath(wt))
+        shown = str(wt) if str(wt) == str(real) else f"{wt} (resolves to {real})"
+        if not real.is_dir():
+            return None, (f"{shown} not granted: it does not exist yet, and a grant is "
+                          f"never widened to the nearest folder that does"), wt
+        if real == root or root in real.parents:
+            return None, f"{shown} not granted: it is inside the plan, which the worker already reaches", wt
+        # AN ANCESTOR OF $HOME IS WIDER THAN $HOME (T14, the re-check's D5): with
+        # HOME one level inside a repository, T12 granted that repository's root.
+        if real == Path("/") or real == home or real in home.parents:
+            return None, f"{shown} not granted: it is / or $HOME or above it, wider than any task", wt
+        ok, gwhy = _git_root_itself(real)
+        if not ok:
+            return None, (f"{shown} not granted: it is not the root of a git work tree "
+                          f"({gwhy}), and a grant is for the checkout a task changes"), wt
+        return real, None, wt
+    except (OSError, ValueError) as e:
+        return None, f"{str(wt)[:120]!r} not granted: it could not be checked ({type(e).__name__})", wt
 
 
 def task_dirs(plan: "Plan", t: "Task"):
@@ -1510,44 +1607,25 @@ def task_dirs(plan: "Plan", t: "Task"):
     `subtype: success`; only the envelope's `permission_denials` said so.
 
     THE DECLARED WORKTREE AND NOTHING ELSE (D31). Two versions read the grant
-    out of the contract's prose — `## What you own`, Grillin's list — and two
-    adversary rounds refuted both: `/tmp` from a sentence, `/etc` from
-    `/etc/hosts`, a folder behind a symlink, and, after every rule T10 added,
-    each of those rules bypassed one keystroke away (a blank line after "Do NOT
-    touch:", bold, "hands-off", a curly apostrophe). Deriving write permission
-    from prose was the defect. Grillin's template already tells a worker "You may
-    WRITE only inside your worktree and this task folder", and both tools already
-    guard the worktree against two writers. So:
-      - the `**Worktree:**`, resolved plan-relative, after `realpath`, must be an
-        existing directory that is a git work-tree ROOT itself — never an
-        ancestor's, never the nearest folder that happens to exist;
-      - it must not be, or be inside, the plan (already reachable), and must not
-        be `/` or $HOME;
-      - anything else grants nothing, and the note says exactly why. A task with
-        no worktree is refused its edits outside the plan, LOUDLY — the receipt
-        records the refusal — where an over-grant was silent.
+    out of the contract's prose and two adversary rounds refuted both; deriving
+    write permission from prose was the defect. Grillin's template already tells
+    a worker "You may WRITE only inside your worktree and this task folder". So
+    the grant is the header's `**Worktree:**` (`header_worktree`), resolved
+    plan-relative, and only if `worktree_checked` accepts it: after `realpath`
+    an existing directory git itself calls the top of a non-bare work tree, not
+    in the plan, not `/`, `$HOME` or above. Anything else grants nothing and the
+    note says exactly why; a task with no worktree is refused its edits outside
+    the plan LOUDLY — the receipt records the refusal — where an over-grant was
+    silent.
     NOT SOLVED, and said so in DESIGN.md: a symlink INSIDE the granted worktree
-    reaches its target (the re-check wrote through one with the real CLI), and
-    a plan must never name a deployed checkout as a worktree — no runtime test
-    can tell a deployed checkout from a scratch one.
+    reaches its target; the argv carries a path the CLI resolves again, so a
+    directory swapped for a link between this check and the launch is followed
+    (the re-check's D3 — another writer, a short window); and a plan must never
+    name a deployed checkout — no runtime test can tell one apart.
     """
-    wt, why = worktree_path(plan, t)
-    if wt is None:
-        return [], [f"nothing outside the plan is granted: {why}"]
-    root = Path(os.path.realpath(plan.root))
-    real = Path(os.path.realpath(wt))
-    shown = str(wt) if str(wt) == str(real) else f"{wt} (resolves to {real})"
-    if not real.is_dir():
-        return [], [f"{shown} not granted: it does not exist yet, and a grant is never "
-                    f"widened to the nearest folder that does"]
-    if real == root or root in real.parents:
-        return [], [f"{shown} not granted: it is inside the plan, which the worker "
-                    f"already reaches"]
-    if real in (Path("/"), Path(os.path.realpath(Path.home()))):
-        return [], [f"{shown} not granted: it is / or $HOME, wider than any task"]
-    if not _git_root_itself(real):
-        return [], [f"{shown} not granted: it is not the root of a git work tree (no "
-                    f"valid .git in it), and a grant is for the checkout a task changes"]
+    real, why, wt = worktree_checked(plan, t)
+    if real is None:
+        return [], [why if wt is not None else f"nothing outside the plan is granted: {why}"]
     notes = [] if str(wt) == str(real) else [f"granted as {real}: {wt} is a symlink"]
     return [str(real)], notes
 
@@ -1577,7 +1655,16 @@ def permission_mode(row: dict, command):
         --dangerously-skip-permissions` ran in acceptEdits too. Only flags with a
         REQUIRED value need listing — an optional or variadic value is never
         taken from a token that starts with `-`, so it cannot hide a flag.
-    The flag's name still comes from the row.
+      - (T14) a short-flag cluster ending in a value flag (`-pn`) takes the
+        next token as its value — the CLI ran `-pn --dangerously-skip-permissions`
+        in acceptEdits; a pane string is read only up to its first shell
+        operator or comment (`;`, `&&`, `|`, `#`), because the shell runs the
+        rest as another command; a mode holding `$` or a backtick is a shell
+        expansion this file cannot resolve, and is recorded as unresolved.
+    The flag's name still comes from the row. NOT VISIBLE HERE, and said in every
+    record: settings can override the requested mode — `disableAutoMode` turned
+    a requested `auto` into `default`, `disableBypassPermissionsMode` did the same
+    to `bypassPermissions` (T13, measured with the CLI's Stop payload).
     """
     tmpl = (row or {}).get("permission_flag")
     if not tmpl or "{MODE}" not in tmpl:
@@ -1588,7 +1675,13 @@ def permission_mode(row: dict, command):
         toks = [str(x) for x in command]
     else:
         try:
-            toks = shlex.split(command or "")
+            lex = shlex.shlex(command or "", posix=True, punctuation_chars=True)
+            lex.whitespace_split = True
+            toks = []
+            for tok in lex:
+                if tok and all(c in "();<>|&" for c in tok):
+                    break                # the shell runs what follows as another command
+                toks.append(tok)
         except ValueError:
             toks = (command or "").split()
     overrides = (row or {}).get("permission_overrides") or {}
@@ -1613,6 +1706,9 @@ def permission_mode(row: dict, command):
         elif tok in takes:
             i += 2
             continue
+        elif re.fullmatch(r"-[A-Za-z]{2,}", tok) and f"-{tok[-1]}" in takes:
+            i += 2                       # `-pn VALUE`: the cluster's last flag takes it
+            continue
         i += 1
     if forced:
         return {"mode": overrides[forced],
@@ -1622,7 +1718,14 @@ def permission_mode(row: dict, command):
                 "source": "none passed — the runtime's own default applies (Claude Code "
                           "2.1.284 and later: auto mode, unless settings set "
                           "permissions.defaultMode)"}
-    return {"mode": mode, "source": "the command this dispatch sent"}
+    if any(c in mode for c in "$`"):
+        return {"mode": None,
+                "source": f"unresolved: the command passes {mode[:40]!r}, a shell expansion "
+                          f"this file cannot evaluate"}
+    return {"mode": mode, "source": "the command this dispatch sent — the mode REQUESTED; "
+                                    "settings such as disableAutoMode or "
+                                    "disableBypassPermissionsMode can override it, and "
+                                    "this record cannot see them"}
 
 
 def dir_argv(row: dict, dirs):
@@ -1743,26 +1846,38 @@ def place_calibration(plan: "Plan", t: "Task"):
     src = t.dir / CALIBRATION
     if not t.worktree:
         return {"placed": False, "why": "the task declares no worktree"}
-    wt, why = worktree_path(plan, t)
-    if wt is None:
-        return {"placed": False, "why": why}
     if not src.is_file():
         return {"placed": False, "why": f"no {CALIBRATION} in the task folder"}
-    # PLAN-RELATIVE, the same resolution the grant uses (T12, cc-332-alignment).
-    # This read `Path(t.worktree)` against the runner's own cwd, so a relative
-    # worktree was one directory to the grant and another to this copy.
-    dst = wt / CALIBRATION
+    # ONLY WHERE THE GRANT WOULD GO (T14, the re-check's D2). T12 resolved the
+    # worktree the grant's way but skipped the grant's checks, so with the grant
+    # refused the copy still landed in $HOME — where every session below it
+    # would read it — in a folder in no repository, in the plan root, and in a
+    # main checkout named only by a "Do NOT" line.
+    real, why, _ = worktree_checked(plan, t)
+    if real is None:
+        return {"placed": False, "why": why}
+    dst = real / CALIBRATION
     try:
+        # NEVER THROUGH A LINK: a dangling CLAUDE.md symlink in the worktree
+        # was written through, to a file outside it (the re-check measured it).
+        # O_NOFOLLOW below closes the gap between this check and the open; that
+        # race is not probed — it needs a second writer at the right instant.
+        if dst.is_symlink():
+            return {"placed": False, "path": str(dst),
+                    "why": "CLAUDE.md there is a symlink — not written through"}
         if dst.exists() and CALIB_MARK not in dst.read_text(errors="replace")[:512]:
             return {"placed": False, "path": str(dst),
                     "why": "a CLAUDE.md this tool did not write is already there — "
                            "left alone; it may be the project's own"}
-        dst.write_text(
-            f"{CALIB_MARK} placed for {t.id} from {src}. Rewritten on every dispatch\n"
-            f"     into this worktree — edit the source, not this copy. -->\n"
-            + src.read_text(errors="replace"))
+        body = (f"{CALIB_MARK} placed for {t.id} from {src}. Rewritten on every dispatch\n"
+                f"     into this worktree — edit the source, not this copy. -->\n"
+                + src.read_text(errors="replace"))
+        fd = os.open(str(dst), os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+                     | getattr(os, "O_NOFOLLOW", 0), 0o644)
+        with os.fdopen(fd, "w") as fh:
+            fh.write(body)
         return {"placed": True, "path": str(dst)}
-    except OSError as e:
+    except (OSError, ValueError) as e:
         return {"placed": False, "path": str(dst),
                 "why": f"{type(e).__name__}: {e}"}
 
@@ -1933,6 +2048,23 @@ def worktree_holder(wt: str):
     return None if st in TERMINAL_STATES else rec
 
 
+def worktree_claim_path(plan: "Plan", t: "Task"):
+    """The worktree a claim is keyed on: plan-relative and `realpath`ed, or "".
+
+    T12 left this on `t.worktree` as written, so a relative worktree's claim
+    was read and written against the runner's cwd — the class `place_calibration`
+    had. Resolution only, no git check: a claim protects a directory from two
+    writers whether or not the grant would accept it.
+    """
+    wt, _ = worktree_path(plan, t)
+    if wt is None:
+        return ""
+    try:
+        return os.path.realpath(wt)
+    except (OSError, ValueError):
+        return ""
+
+
 def claim_worktree(wt: str, plan: "Plan", t: "Task", where=""):
     try:
         (Path(wt) / WORKTREE_CLAIM).write_text(json.dumps(
@@ -2040,7 +2172,9 @@ def reap(plan: Plan, close_panes=False):
             tail = U.lift_result(text, row)
         except Exception:
             tail = None
-        tail = tail or "\n".join(text.splitlines()[-20:])
+        # NOT THE ENVELOPE (T14, the re-check's D1): for a row that declares
+        # one, the 20-line tail IS it — a refused call's `tool_input` included.
+        tail = tail or (U.fallback_result(text, row) if text else "")
         receipt = {"schema": "smokin.receipt/1", "seq": rec["seq"], "run": rec["run"],
                    "task": tid, "attempt": rec.get("attempt", 1), "terminal": "reaped",
                    "claim": "partial", "runtime": rec.get("runtime"),
@@ -2753,8 +2887,9 @@ def tick(plan: Plan, dry=False, close_panes=False):
         # THE WORKTREE FIRST, because it is the only one of the two that sees
         # across plans. A persona guard built from this plan's dispatch records
         # cannot know the same persona is already working in another plan.
-        if t.worktree:
-            holder = worktree_holder(t.worktree)
+        wt_claim = worktree_claim_path(plan, t)
+        if wt_claim:
+            holder = worktree_holder(wt_claim)
             if holder and holder.get("task_dir") != str(t.dir):
                 queued.append((tid, f"worktree-busy:{t.worktree}"))
                 ledger(plan, event="held-worktree-busy", task=tid,
@@ -2784,8 +2919,8 @@ def tick(plan: Plan, dry=False, close_panes=False):
             live_panes += 1
         if t.agent:
             in_flight_by_agent[t.agent] = in_flight_by_agent.get(t.agent, 0) + 1
-        if t.worktree:
-            claim_worktree(t.worktree, plan, t, where)
+        if wt_claim:
+            claim_worktree(wt_claim, plan, t, where)
         # NOT ON A DRY RUN. launch() returns before it touches anything a worker
         # would see, and says so in a comment one line down — then this ran
         # anyway and flipped the status of every task the dry run considered.

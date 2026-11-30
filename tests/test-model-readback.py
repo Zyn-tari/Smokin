@@ -102,6 +102,14 @@ for alias in ("best", "opusplan[1m]"):
     r = mc(alias, ["claude-fable-5-2"])
     chk(f"R1: {alias!r} names no single model — no verdict, not a mismatch",
         (r["match"], "names no single model" in (r["note"] or "")), (None, True))
+# D6 (T13): a dated id and its undated form, `claude-` or not, name one model.
+chk("D6: claude-haiku-4-5 answered by claude-haiku-4-5-20251001 is a match",
+    mc("claude-haiku-4-5", ["claude-haiku-4-5-20251001"])["match"], True)
+chk("D6: opus-5-5 answered by claude-opus-5-5 is a match", mc("opus-5-5", ["claude-opus-5-5"])["match"], True)
+r = mc("inherit", ["claude-opus-5-5"])
+chk("D6: 'inherit' names no single model", (r["match"], "names no single model" in (r["note"] or "")), (None, True))
+chk("SILENT CONTROL: a dated id of an OLDER model is still a mismatch",
+    mc("claude-opus-5-5", ["claude-opus-5-20260101"])["match"], False)
 chk("SILENT CONTROL: an exact id with a suffix is still checked exactly",
     mc("claude-opus-5-5[1m]", ["claude-opus-5"])["match"], False)
 

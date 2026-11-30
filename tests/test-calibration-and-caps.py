@@ -47,6 +47,21 @@ def chk(label, got, want):
         fails += 1
 
 
+# WORKTREES MADE BY GIT (T14): the copy now goes only where the grant would —
+# the root of a work tree git itself accepts — so a plain folder is refused.
+GENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+GENV.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null")
+
+
+def gitrepo(p):
+    p.mkdir(parents=True, exist_ok=True)
+    for a in (["init", "-q", str(p)],
+              ["-C", str(p), "commit", "-q", "--allow-empty", "--no-verify", "-m", "init"]):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], env=GENV,
+                       capture_output=True, check=True)
+    return p
+
+
 DUMP = LAB / "dumpenv.sh"
 DUMP.parent.mkdir(parents=True, exist_ok=True)
 # A runtime that records the environment it was given. Not `env` itself: smokin
@@ -88,8 +103,7 @@ def tick(p, *extra, parent=None):
 
 try:
     print("=== 1 · PROBE · the refusal to clobber somebody else's CLAUDE.md ===")
-    wt = LAB / "wt-theirs"
-    wt.mkdir(parents=True, exist_ok=True)
+    wt = gitrepo(LAB / "wt-theirs")
     THEIRS = "# Our project\n\nAlways run `make check` before committing.\n"
     (wt / "CLAUDE.md").write_text(THEIRS)
     rec = tick(plan("theirs", calib="# calibration\n", worktree=str(wt)))
@@ -102,8 +116,7 @@ try:
         rec["calibration"]["path"], str(wt / "CLAUDE.md"))
 
     print("\n=== 2 · PROBE · a declared worktree gets the calibration ===")
-    wt = LAB / "wt-ok"
-    wt.mkdir(parents=True, exist_ok=True)
+    wt = gitrepo(LAB / "wt-ok")
     rec = tick(plan("ok", calib="# how to behave\n\nBe brief.\n", worktree=str(wt)))
     chk("the file is placed", rec["calibration"]["placed"], True)
     landed = (wt / "CLAUDE.md").read_text()
@@ -124,8 +137,7 @@ try:
     # assertion passed or failed for reasons that have nothing to do with
     # calibration. What is under test is one line: a file bearing the marker may
     # be replaced, a file without it may not.
-    wt3 = LAB / "wt-mine"
-    wt3.mkdir(parents=True, exist_ok=True)
+    wt3 = gitrepo(LAB / "wt-mine")
     (wt3 / "CLAUDE.md").write_text(
         "<!-- smokin:calibration placed for T0 from /elsewhere. -->\n# first task\n\nBe brief.\n")
     rec = tick(plan("ok2", calib="# second task\n\nBe verbose.\n", worktree=str(wt3)))
@@ -138,13 +150,36 @@ try:
     chk("no worktree declared: not placed", rec["calibration"]["placed"], False)
     chk("...and it says so rather than looking like a failure",
         "no worktree" in rec["calibration"]["why"], True)
-    rec = tick(plan("nocalib", worktree=str(LAB / "wt-empty")))
+    rec = tick(plan("nocalib", worktree=str(gitrepo(LAB / "wt-empty"))))
     chk("no CLAUDE.md in the task folder: not placed", rec["calibration"]["placed"], False)
     chk("...naming the absent file", "CLAUDE.md" in rec["calibration"]["why"], True)
 
+    print("\n=== 4b · PROBE · the copy goes only where the grant would (T14, the re-check's D2) ===")
+    # T12 resolved the worktree the grant's way but skipped the grant's checks:
+    # with the grant refused, CLAUDE.md still landed in $HOME (read by every
+    # session below it), in a folder in no repository, and in the plan root.
+    plain = LAB / "wt-plain"
+    plain.mkdir(parents=True, exist_ok=True)
+    rec = tick(plan("plain", calib="# x\n", worktree=str(plain)))
+    chk("a folder in no repository: not placed", (rec["calibration"]["placed"], (plain / "CLAUDE.md").exists()),
+        (False, False))
+    chk("...and the reason is the grant's", "not the root of a git work tree" in rec["calibration"]["why"], True)
+    fake_home = gitrepo(LAB / "fake-home")
+    rec = tick(plan("home", calib="# x\n", worktree=str(fake_home)), parent={"HOME": str(fake_home)})
+    chk("$HOME, even when it is a repository: not placed",
+        (rec["calibration"]["placed"], (fake_home / "CLAUDE.md").exists()), (False, False))
+    P = plan("planroot", calib="# x\n", worktree=".")
+    rec = tick(P)
+    chk("the plan root: not placed", (rec["calibration"]["placed"], (P / "CLAUDE.md").exists()), (False, False))
+    wl = gitrepo(LAB / "wt-link")
+    outside = LAB / "outside-target.md"
+    (wl / "CLAUDE.md").symlink_to(outside)          # dangling: the target does not exist
+    rec = tick(plan("link", calib="# x\n", worktree=str(wl)))
+    chk("a dangling CLAUDE.md symlink is not written through", outside.exists(), False)
+    chk("...and the record says why", "symlink" in rec["calibration"].get("why", ""), True)
+
     print("\n=== 5 · CONTROL · a dry run touches nothing a worker would see ===")
-    wt2 = LAB / "wt-dry"
-    wt2.mkdir(parents=True, exist_ok=True)
+    wt2 = gitrepo(LAB / "wt-dry")
     rec = tick(plan("dry", calib="# x\n", worktree=str(wt2)), "--dry-run")
     chk("the dry dispatch is recorded as dry", rec.get("dry"), True)
     chk("...and no calibration reached the worktree",

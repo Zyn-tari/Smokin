@@ -247,6 +247,21 @@ _DENIAL_URL_KEYS = ("url",)
 _DENIAL_OPAQUE_KEYS = ("command", "pattern", "query", "sql", "script", "code", "prompt")
 _DENIAL_TARGET_KEYS = _DENIAL_PATH_KEYS + _DENIAL_URL_KEYS + _DENIAL_OPAQUE_KEYS
 _DENIAL_TOOL_CAP = 64
+_DENIAL_PATH_CAP = 200
+_DENIAL_HOST_CAP = 100
+# THE TOOLS WHOSE `path` IS A FILE PATH. Anywhere else — an MCP server's `path`
+# — the field is whatever that server says it is: the re-check sent
+# `/v1;token=…`, `/v1%3Ftoken=…` and `select(.pw=="…")` through it (T13, N4).
+_FILE_TOOLS = {"Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "NotebookRead",
+               "Glob", "Grep", "LS"}
+# A path is kept only in this alphabet. Anything else — `%`, `;`, `&`, `?`, `=`,
+# `@`, quotes, brackets — is how a token rides in something shaped like a path,
+# and an unusual file name losing its target is the safe direction to be wrong.
+_RE_PLAIN_PATH = re.compile(r"[A-Za-z0-9_./~+, -]+")
+# Schemes a target is kept for. Any other "scheme" is just text before a colon —
+# `SECRET:x@host/r` parsed as scheme `secret…` in T12.
+_URL_SCHEMES = {"http", "https", "ws", "wss", "ftp", "ftps", "sftp", "ssh", "git",
+                "file", "data", "mailto", "s3", "gs"}
 
 
 def _size(val):
@@ -259,28 +274,88 @@ def _size(val):
         return len(repr(val))
 
 
-def _denial_target(key: str, val):
+def _url_target(key, val):
+    """`scheme://host` for a URL whose host can be named safely; else None.
+
+    An `@` anywhere after the scheme withholds the host: an unencoded `/` in
+    userinfo (`https://SECRET/part@github.com`) moved T12's parse onto the secret,
+    and `#@` / `?@` did the same. A scheme outside `_URL_SCHEMES` keeps nothing.
+    """
+    m = re.match(r"([A-Za-z][A-Za-z0-9+.-]{0,15}):", val.strip())
+    if not m or m.group(1).lower() not in _URL_SCHEMES:
+        return None
+    scheme = m.group(1).lower()
+    rest = val.strip()[m.end():]
+    if scheme in ("data", "mailto") or not rest.startswith("//"):
+        return f"{scheme}:"
+    if "@" in rest:
+        return f"{scheme}://(host withheld: '@' in the URL)"
+    try:
+        host = urllib.parse.urlsplit(val.strip()).hostname or ""
+    except ValueError:
+        host = ""
+    return f"{scheme}://{host[:_DENIAL_HOST_CAP]}" if host else f"{scheme}:"
+
+
+def _denial_target(key: str, val, tool: str = ""):
     """What a refused call was aimed at, without what it carried.
 
-    - a PATH is kept, capped at 200, only if it is a string, and without any
-      `?query` or `#fragment` — an MCP tool's `path` can be `/v1?token=…`;
-    - a URL keeps its scheme and host only. Userinfo (`https://user:SECRET@…`),
-      a token in the path and a `data:` body all go;
+    - a URL — in `url`, or in a path field that holds one — is its scheme and
+      host only (`_url_target`);
+    - a path is kept only for a FILE tool, only as a string in the plain-path
+      alphabet, capped at 200; an MCP tool's `path` is field and length;
     - anything else is `field (N chars)`.
+    NOT SOLVED: a token as a plain path segment of a file tool
+    (`/srv/token/abc123`) is indistinguishable from a file name, and is kept.
     """
+    if isinstance(val, str) and (key in _DENIAL_URL_KEYS or key in _DENIAL_PATH_KEYS):
+        s = val.strip()
+        if key in _DENIAL_URL_KEYS or "://" in s or s.startswith("//") or \
+                re.match(r"(?i)(data|mailto):", s):
+            return _url_target(key, s) or f"{key} ({_size(val)} chars)"
     if key in _DENIAL_PATH_KEYS:
         if not isinstance(val, str):
             return f"{key} (not a string, {_size(val)} chars)"
-        return val.split("?", 1)[0].split("#", 1)[0][:200]
-    if key in _DENIAL_URL_KEYS and isinstance(val, str):
-        try:
-            u = urllib.parse.urlsplit(val.strip())
-            host = u.hostname or ""
-        except ValueError:
-            u, host = None, ""
-        if u is not None and re.fullmatch(r"[A-Za-z][A-Za-z0-9+.-]{0,15}", u.scheme or ""):
-            return f"{u.scheme.lower()}://{host[:100]}" if host else f"{u.scheme.lower()}:"
+        if tool in _FILE_TOOLS and _RE_PLAIN_PATH.fullmatch(val):
+            return val[:_DENIAL_PATH_CAP]
     return f"{key} ({_size(val)} chars)"
+
+
+# A LINE THAT IS PART OF A MACHINE RECORD: one holding `{"` (a record opening —
+# whole, or torn just after its first quote), a `"key":` pair, or a closing
+# `"}` / `"]` (the tail of a torn value). A torn envelope's continuation lands on a
+# line of its own (the two tees in smokin-run race), and its pieces still carry
+# one of those marks; each is probed with a fragment only it catches. Prose
+# rarely carries any.
+_RE_RECORD_LINE = re.compile(r'\{"|"[^"\n]{0,200}"\s*:|"\s*[}\]]')
+
+
+def fallback_result(text: str, row: dict):
+    """The receipt's `result` when nothing could be lifted: the 20-line tail — for a
+    row that declares an envelope (`result_from`), with the machine-record lines
+    taken out.
+
+    THE TAIL WAS THE ENVELOPE (T14, the re-check's D1). With `result: ""`, an
+    `error_max_turns` envelope that has no `result` key, a torn line or an envelope
+    too long to scan, nothing is lifted, and the tail that took its place was the
+    raw envelope — `permission_denials[].tool_input` and all, the very payload
+    `denials_from` keeps out. So for an envelope row each line that looks like a
+    record, torn or whole, stays in the transcript, and a note says so FIRST — the
+    tail still ends on the worker's last words. Cutting at the first record line
+    instead (the first version of this fix) took away the prose a hung worker
+    printed after an early torn line, which tests/test-usage.py keeps on purpose.
+    A row with no envelope keeps the plain tail (the silent control). NOT SOLVED:
+    a fragment from the middle of a very long value with no quote or brace in it.
+    """
+    lines = (text or "").splitlines()
+    if not isinstance((row or {}).get("result_from"), dict):
+        return "\n".join(lines[-20:])
+    kept = [ln for ln in lines if not _RE_RECORD_LINE.search(ln)]
+    tail = "\n".join(kept[-20:])
+    if len(kept) < len(lines):
+        tail = ("(machine-record lines not copied — see .smokin/transcript.log; an envelope "
+                "can hold a refused call's input)" + ("\n" + tail if tail else ""))
+    return tail
 
 
 def denials_from(text: str, row: dict):
@@ -313,8 +388,9 @@ def denials_from(text: str, row: dict):
         inp = d.get("tool_input") if isinstance(d.get("tool_input"), dict) else {}
         key = next((k for k in _DENIAL_TARGET_KEYS if inp.get(k)), None)
         # CAPPED: the re-check passed a 100,000-character tool name through whole.
-        out.append({"tool": str(d.get("tool_name") or "?")[:_DENIAL_TOOL_CAP],
-                    "target": _denial_target(key, inp[key]) if key else None})
+        tool = str(d.get("tool_name") or "?")
+        out.append({"tool": tool[:_DENIAL_TOOL_CAP],
+                    "target": _denial_target(key, inp[key], tool) if key else None})
     return out
 
 
@@ -352,8 +428,12 @@ def _family(model):
 
 
 def _bare(model):
-    """`claude-opus-5-5[1m]` and `claude-opus-5-5` name one model."""
-    return re.sub(r"\[[^\]]*\]$", "", (model or "").strip().lower())
+    """One spelling per model: `claude-opus-5-5[1m]`, `claude-opus-5-5` and `opus-5-5`
+    name one model, and so do `claude-haiku-4-5-20251001` and `claude-haiku-4-5`
+    (the re-check's D6 had all three recorded as mismatches)."""
+    m = re.sub(r"\[[^\]]*\]$", "", (model or "").strip().lower())
+    m = re.sub(r"^claude-", "", m)
+    return re.sub(r"-\d{8}$", "", m)
 
 
 def model_check(requested, observed):
@@ -378,7 +458,7 @@ def model_check(requested, observed):
         out["note"] = "no model was requested; the runtime chose"
         return out
     req = _bare(requested)
-    if req in ("default", "opusplan", "best"):
+    if req in ("default", "opusplan", "best", "inherit"):
         # NONE OF THEM NAMES A MODEL. `default` is whatever the account's default is
         # today — the step-down D26 cares about is invisible without knowing that
         # — and `opusplan` runs Opus in plan mode and Sonnet otherwise, so a

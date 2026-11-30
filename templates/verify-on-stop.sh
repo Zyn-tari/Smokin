@@ -42,20 +42,19 @@ command -v smokin >/dev/null 2>&1 || exit 0
 # since 2.1.329 (a Monitor's script used to be listed as `shell`); both count.
 # Read only if python3 is there; without it the hook says what it said before.
 #
-# THE WHOLE PAYLOAD, THROUGH A FILE. Not an environment variable: Linux refuses
-# any single env string over 131,072 bytes (E2BIG), and T8 measured the caveat
-# vanishing once `last_assistant_message` — which comes BEFORE background_tasks
-# in the real payload — passed about 128 KiB. Not `head -c` either: a 1 MiB cut
-# leaves half a JSON document, and the re-check lost the caveat at 1,048,577
-# bytes, silently. If no temp file can be made, python reads the pipe itself
-# rather than the caveat being dropped (the re-check's R5).
+# THE WHOLE PAYLOAD, STRAIGHT FROM THE PIPE. Three earlier routes each lost the
+# caveat silently: an environment variable (Linux refuses one over 131,072
+# bytes — T8), `head -c 1048576` (half a JSON document at 1,048,577 bytes — the
+# first re-check), and a temp file (TMPDIR unusable, or a write that fails after
+# `cat` has already drained the pipe — the second re-check, `ulimit -f 8`). Python
+# reading stdin itself has no size ceiling and nothing to write.
 # `python3 -I`: isolated, so a `json.py` in the directory the hook is started in
 # is not imported in place of the real one (R4 — `python3 -` puts cwd first).
+# `utf-8-sig`: a byte-order mark no longer costs the caveat.
 PYBG="$(cat <<'PY'
 import json, re, sys
 try:
-    src = sys.stdin.buffer if sys.argv[1] == "-" else open(sys.argv[1], "rb")
-    tasks = json.loads(src.read().decode("utf-8", "replace")).get("background_tasks") or []
+    tasks = json.loads(sys.stdin.buffer.read().decode("utf-8-sig", "replace")).get("background_tasks") or []
 except Exception:
     tasks = []
 kinds = []
@@ -73,13 +72,7 @@ PY
 )"
 bg=""
 if command -v python3 >/dev/null 2>&1; then
-  pf="$(mktemp 2>/dev/null || true)"
-  if [ -n "$pf" ] && cat > "$pf" 2>/dev/null; then
-    bg="$(python3 -I -c "$PYBG" "$pf" </dev/null 2>/dev/null)" || bg=""
-  elif [ -z "$pf" ]; then
-    bg="$(python3 -I -c "$PYBG" - 2>/dev/null)" || bg=""
-  fi
-  [ -n "$pf" ] && rm -f "$pf"
+  bg="$(python3 -I -c "$PYBG" 2>/dev/null)" || bg=""
 fi
 # Whatever is left, consumed, so the caller never blocks on a full pipe.
 cat >/dev/null 2>&1 || true
@@ -117,10 +110,15 @@ if [ "$rc" = "124" ]; then
 fi
 
 # Nothing to say when there was nothing to check.
-printf '%s' "$out" | grep -q 'verdict' || exit 0
+# NOT `printf | grep -q` (T14, the re-check's D4): under `pipefail`, grep -q
+# exits at the first match, printf takes SIGPIPE, the pipeline fails, and the
+# hook went silent on long verify output — REFUTED included, 0 of 10 at 70 KB.
+case "$out" in *verdict*) ;; *) exit 0 ;; esac
 
-refuted="$(printf '%s\n' "$out" | grep -c 'REFUTED' || true)"
-tally="$(printf '%s\n' "$out" | grep -m1 'verified' || true)"
+# Byte-wise (LC_ALL=C, -a): in a UTF-8 locale an invalid byte in the output made
+# grep call it binary and print no line, and the tally vanished (D8).
+refuted="$(printf '%s\n' "$out" | LC_ALL=C grep -ac 'REFUTED' || true)"
+tally="$(printf '%s\n' "$out" | LC_ALL=C grep -a -m1 'verified' || true)"
 
 # Only ever emit characters we chose. The output contains task ids and a count;
 # it must not be able to break out of the JSON string it is being put inside.
@@ -142,7 +140,7 @@ caveat=""
 [ -n "$bg" ] && caveat=" Taken with background work $(clean "$bg") — its result may not be in this verdict yet."
 
 if [ "${refuted:-0}" -gt 0 ]; then
-  names="$(printf '%s\n' "$out" | awk '/REFUTED/{printf "%s ", $2}')"
+  names="$(printf '%s\n' "$out" | LC_ALL=C awk '/REFUTED/{printf "%s ", $2}')"
   printf '{"systemMessage":"⚠ smokin verify: %s REFUTED — %s. The claim of done did not survive re-running the task'"'"'s own done-command.%s"}\n' \
     "$(clean "$refuted")" "$(clean "$names")" "$caveat"
 else

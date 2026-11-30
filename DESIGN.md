@@ -616,6 +616,18 @@ applied.
 > grant bounds the file tools, not Bash; and a plan must never name a deployed checkout as a
 > worktree — no runtime test can tell a deployed checkout from a scratch one.
 >
+> **And then the field itself (T14).** A second re-check found D31 untrue as shipped: the field was
+> matched anywhere in TASK.md, first match winning, so *"Do NOT set `**Worktree:** repo`"* in a Steps
+> list granted the main checkout. Now the `**Worktree:**` is read only from the header block (before
+> the first `##`), outside fences, comments and quotes, as a `·` segment that starts with the field —
+> Grillin's template shape; two declarations grant nothing. Whether a folder is a work-tree root is
+> **git's** answer (`rev-parse --show-toplevel` run in it must name it), not an imitation of git: the
+> hand check passed a junk HEAD, format 99 and a `core.worktree` pointing away. A repository that
+> contains `$HOME` is refused like `$HOME`. Nothing in the worktree path raises — an unreadable or
+> over-long path used to end the tick. The calibration copy goes only where the grant would and never
+> through a symlink, and the worktree claim resolves plan-relative too. Still not solved: a directory
+> swapped for a link between the check and the launch is followed (the argv carries a path).
+>
 > **The pane worker's permission mode is declared, not inherited** (also 2026-11-30). Claude Code
 > 2.1.284 made a session with no `--permission-mode` start in auto mode, on every plan and
 > provider; re-measured on 2.1.332. The pane row passed none, so since 2.1.284 pane workers ran
@@ -634,7 +646,11 @@ applied.
 > value and never a flag, and the token after any flag in the row's `value_flags` is that flag's
 > value whatever it looks like (`--append-system-prompt --dangerously-skip-permissions` ran in
 > acceptEdits). Only required-value flags need listing: the CLI never takes a `-`-token as an
-> optional or variadic value.
+> optional or variadic value. Since T14 a short cluster ending in a value flag (`-pn`) takes its value,
+> a pane string is read only to its first shell operator or comment, a `$MODE` is recorded as
+> unresolved, and every record says the mode is the one **requested**: `disableAutoMode` and
+> `disableBypassPermissionsMode` in settings turned a requested mode into `default`, and the record
+> cannot see settings.
 
 ---
 
@@ -843,7 +859,11 @@ everywhere else. The receipt keeps **tool and target only**, never the payload (
 `new_string` may be anything). A target is a path (a string, capped, no `?query`), a URL's
 scheme and host, or for anything else — a command, a pattern, an MCP query — the field's name and
 length and not one word of it: the re-check found the first word of a command can be the secret
-(`API_KEY=sk-… curl`). It keeps the same absent-versus-zero rule as cost: `[]` is "nothing
+(`API_KEY=sk-… curl`). After the second re-check (T14) a path is kept only for a file tool and
+only in a plain alphabet, a URL withholds its host when an `@` appears anywhere after the scheme,
+and an unknown scheme keeps nothing; a token as a plain path segment of a file tool is still kept.
+When nothing can be lifted from an envelope, `result` is a sentence pointing at the transcript —
+never its tail, which for an envelope runtime is the envelope, a refused call's input included. It keeps the same absent-versus-zero rule as cost: `[]` is "nothing
 was refused", no key is "this runtime cannot say". A fourth, `model_from`, reads **which model answered**: the envelope has no
 top-level model field, and the model is a key of `modelUsage` — ranked by output tokens, because a
 side request on a smaller model adds a second key. The receipt's `model` compares it with what
