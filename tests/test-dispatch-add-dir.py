@@ -759,6 +759,13 @@ SPACED = ('{ "type": "result",\n  "permission_denials": [ { "tool_input": { "con
           + D1_SECRET + '" } } ] }')
 chk("D1 (T17): a spaced envelope with no `{\"` anywhere, in a row that declares none, is still filtered",
     D1_SECRET in U.fallback_result("prose\n" + SPACED, {}), False)
+# THE `[` HALF OF THE RECORD MARK (T18 step 4; cc-332 health round 6, row 18c): no
+# fixture depended on it. Here `[ "` is the ONLY mark — no `{` anywhere — so only the
+# `[` in `[{\[]\s*"` can say an envelope is about. (The silent control above has
+# brackets, `[ok]`, but never `["`, and keeps its tail.)
+ARRAY_ONLY = '[ "permission_denials", "' + D1_SECRET + '" ]'
+chk("D1 (row 18c): an envelope marked only by `[ \"`, in a row that declares none, is still filtered",
+    D1_SECRET in U.fallback_result("prose\n" + ARRAY_ONLY, {}), False)
 # U+2028 (T15, D1): a VALID one-line envelope whose payload holds one. JSON does
 # not escape it; `splitlines()` split there, nothing lifted, the pieces leaked.
 ENV_LS = json.dumps({"type": "result", "subtype": "success", "result": "Done.",
