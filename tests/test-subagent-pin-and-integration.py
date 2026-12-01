@@ -28,6 +28,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SMOKIN = ROOT / "bin" / "smokin"
+import importlib.machinery as _ilm, importlib.util as _ilu          # noqa: E402
+_ld = _ilm.SourceFileLoader("smokinmod", str(SMOKIN))
+S = _ilu.module_from_spec(_ilu.spec_from_loader("smokinmod", _ld)); _ld.exec_module(S)
 DEBRIEF = ROOT / "bin" / "smokin-debrief"
 HOOK = ROOT / "templates" / "debrief-on-subagent-stop.sh"
 LAB = Path(tempfile.mkdtemp(prefix="smokin-pin."))
@@ -202,6 +205,18 @@ try:
     chk("...and the record says why instead of claiming an effort",
         (we["effort"], "rejects the effort" in we["source"]), (None, True))
     chk("...while its --model still goes through", val(a, "--model"), "claude-haiku-4-5")
+    # HAIKU 5.5 TAKES AN EFFORT, and the alias `haiku` resolves to it (2.1.332).
+    # Withholding by family ran every current Haiku worker at `medium` (D36).
+    for hm in ("claude-haiku-5-5", "haiku"):
+        P = plan(f"e-{hm}", {"T1": {"model": hm, "effort": "high", "agent": "impl"}}, EROW)
+        smokin("tick", str(P))
+        chk(f"on {hm}, --effort high DOES reach the worker", val(args(P), "--effort"), "high")
+        chk("...and the record says it was applied",
+            rec_of(P)["worker_effort"], {"effort": "high", "source": "task **Effort:**"})
+    chk("the rule is Grillin's, character for character",
+        (S.EFFORT_UNSUPPORTED, S.effort_unsupported("claude-haiku-4-5"), S.effort_unsupported("haiku"),
+         S.effort_unsupported("claude-haiku-5-5")),
+        (("haiku-4", "haiku-3", "3-5-haiku", "3-haiku"), True, False, False))
     P = plan("e-none", {"T1": {"model": "claude-sonnet-5", "agent": "impl"}}, EROW)
     smokin("tick", str(P))
     chk("CONTROL · no Effort declared: no flag", "--effort" in args(P), False)

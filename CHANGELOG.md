@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased — Haiku 5.5 workers get the effort their task declares · 2026-12-01
+
+`EFFORT_UNSUPPORTED` was `("haiku",)` — the family. Right while Haiku 4.5 was the only Haiku; but Haiku 5.5 takes an
+effort (`low`–`max`, default `medium`) and the alias `haiku` resolves to it (measured on 2.1.332: `--model haiku
+--effort high` answered as `claude-haiku-5-5`, no error). So every current Haiku worker ran at `medium` whatever its task
+declared, and the record said the parameter was rejected. Grillin narrowed the same list to Haiku 4.x and older in
+cc-332-alignment T7; Smokin now uses that list and rule character for character (`effort_unsupported`). Haiku 4.5 is
+still not passed one. `tests/test-subagent-pin-and-integration.py`: 5 new checks.
+
 ## Unreleased — a field in a sentence is not a field · 2026-12-01
 
 TASK.md fields were read from the first place they appeared, anywhere. Fields a header usually leaves out were the
