@@ -102,14 +102,44 @@ chk("N5: a short cluster ending in a value flag (-pn) takes its value — CLI ra
     pm(VN, H + "-pn --dangerously-skip-permissions")["mode"], "acceptEdits")
 chk("N5: --permission-prompt-tool takes a value — CLI ran acceptEdits",
     pm(VN, H + "--permission-prompt-tool --permission-mode=plan")["mode"], "acceptEdits")
-for label, cmd in (("`auto; true`", "claude --permission-mode auto; true"),
+# SHELL SYNTAX IS NOT READ (D33): T14 stopped at the first operator, and seven
+# commands a shell runs differently came out wrong (T15). Each is unresolved now.
+for label, cmd in (("`; true`", "claude --permission-mode auto; true"),
                    ("a comment", "claude --permission-mode auto # --permission-mode plan"),
                    ("`&& echo`", "claude --permission-mode auto && echo --permission-mode plan"),
-                   ("a pipe", "claude --permission-mode auto | tee --permission-mode=plan")):
-    chk(f"N5: a pane string is read to its first shell operator — {label}", pm(R, cmd)["mode"], "auto")
+                   ("a pipe", "claude --permission-mode auto | tee --permission-mode=plan"),
+                   ("`</dev/null` (CLI ran bypass)", "claude </dev/null --dangerously-skip-permissions"),
+                   ("`>log` (CLI ran bypass)", "claude --permission-mode auto >log --dangerously-skip-permissions"),
+                   ("`2>&1`", "claude 2>&1 --permission-mode plan"),
+                   ("`cd … &&`", "cd /tmp && claude --permission-mode plan"),
+                   ("`$( )`", "claude --model $(echo opus) --permission-mode plan"),
+                   ("a brace", "claude --permission-mode {plan,auto}"),
+                   ("a newline", "claude --permission-mode auto\nclaude --permission-mode plan")):
+    r = pm(R, cmd)
+    chk(f"N5: shell syntax — {label} — is unresolved, never a guess",
+        (r["mode"], r["source"].startswith("unresolved")), (None, True))
+chk("SILENT CONTROL: quoting is not syntax — a quoted value hides what is in it",
+    pm(R, "claude --permission-mode auto 'line; with | syntax $X'")["mode"], "auto")
+chk("SILENT CONTROL: a `#` inside a word is not a comment", pm(R, "claude --permission-mode a#b")["mode"], "a#b")
+# CLUSTERS AS THE CLI READS THEM (T15): the rest of a cluster is a value-taking
+# letter's value; only the LAST letter takes the next token.
+VC = dict(R, value_flags=["-n", "--allowedTools", "--append-subagent-system-prompt"],
+          optional_value_flags=["-d"], permission_fallback_flag="--inherit-permission-mode")
+for label, cmd, want in (("-dn (CLI ran plan)", "-dn --permission-mode=plan", "plan"),
+                         ("-nn (CLI ran plan)", "-nn --permission-mode=plan", "plan"),
+                         ("-pn (CLI ran acceptEdits)", "-pn --permission-mode=plan", "acceptEdits"),
+                         ("a variadic takes the next token (CLI ran acceptEdits)",
+                          "--allowedTools --permission-mode=plan", "acceptEdits"),
+                         ("--append-subagent-system-prompt (CLI ran acceptEdits)",
+                          "--append-subagent-system-prompt --permission-mode=plan", "acceptEdits")):
+    chk(f"N5: {label}", pm(VC, H + cmd)["mode"], want)
+chk("N5: --inherit-permission-mode supplies the mode when none is passed (CLI ran plan)",
+    pm(VC, "claude -p --inherit-permission-mode plan x")["mode"], "plan")
 u = pm(R, "claude --permission-mode $MODE x")
 chk("N5: a mode that is a shell expansion is recorded as unresolved, not as '$MODE'",
     (u["mode"], "unresolved" in u["source"]), (None, True))
+chk("N5: a backtick expansion is unresolved too", pm(R, "claude --permission-mode `m` x")["mode"], None)
+chk("N5: `$` inside double quotes still expands — unresolved", pm(R, 'claude --permission-mode "$M" x')["mode"], None)
 chk("N5: a read mode says settings can override it, and the record cannot see them",
     "disableAutoMode" in pm(R, "claude --permission-mode auto x")["source"], True)
 
@@ -201,7 +231,12 @@ chk("N5: the re-check's persona_flag case — `--agent {PERSONA} --permission-mo
 
 print("\n=== 3 · the shipped table, read rather than restated ===")
 tpl = json.loads(TEMPLATE.read_text())["claude"]
-pane_mode = pm(tpl, tpl["pane"])["mode"]
+# THE PANE TEMPLATE AS DISPATCH COMPOSES IT — placeholders filled, the line
+# quoted — because `{…}` in the raw template is shell syntax to the reader.
+import shlex as _shlex
+composed = (tpl["pane"].replace("{MODEL_FLAG}", "--model claude-opus-5-5").replace("{EFFORT_FLAG}", "--effort high")
+            .replace("{LINE}", _shlex.quote("Read tasks/T1/TASK.md and follow it")))
+pane_mode = pm(tpl, composed)["mode"]
 chk("the claude row says how a mode is passed", tpl.get("permission_flag"), FLAG)
 chk("the claude pane row declares a mode", pane_mode is not None, True)
 chk("...and it is not bypassPermissions", pane_mode != "bypassPermissions", True)
@@ -213,10 +248,16 @@ chk("the row's note says why", "2.1.284" in (tpl.get("permission_note") or ""), 
 # Checked against a list read from `claude --help` here, so dropping a flag from
 # the row is caught, not just a flag that is listed and mis-read.
 HELP_REQUIRED = ["--agent", "--agents", "--append-system-prompt", "--effort", "--model", "-n", "--name",
-                 "--output-format", "--settings", "--system-prompt", "--permission-prompt-tool", "--max-turns"]
+                 "--output-format", "--settings", "--system-prompt", "--permission-prompt-tool", "--max-turns",
+                 # variadics take the next token too (T15), and one hidden flag T15 measured
+                 "--add-dir", "--allowedTools", "--allowed-tools", "--disallowedTools", "--disallowed-tools",
+                 "--betas", "--file", "--mcp-config", "--tools", "--append-subagent-system-prompt"]
 bad = [vf for vf in HELP_REQUIRED
        if pm(tpl, tpl["headless"] + f" {vf} --dangerously-skip-permissions")["mode"] != "acceptEdits"]
 chk("value_flags: each required-value flag keeps its value from being read as a flag", bad, [])
+chk("the shipped row reads -dn and --inherit-permission-mode as the CLI does",
+    (pm(tpl, tpl["headless"] + " -dn --permission-mode=plan")["mode"],
+     pm(tpl, "claude -p --inherit-permission-mode plan x")["mode"]), ("plan", "plan"))
 chk("the shipped row's value_flags keep a swallowed --dangerously-skip-permissions out",
     pm(tpl, tpl["headless"] + " --append-system-prompt --dangerously-skip-permissions")["mode"],
     "acceptEdits")

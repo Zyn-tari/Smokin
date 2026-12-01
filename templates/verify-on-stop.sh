@@ -30,6 +30,10 @@
 set -uo pipefail
 
 [ "${SMOKIN_VERIFY_ON_STOP:-1}" = "0" ] && exit 0
+# A CLOSED STDIN IS REOPENED ON /dev/null (T16, the re-check's E1): with fd 0
+# closed, the `$( )` below reused it for its own pipe and the hook never returned.
+# (`3<&0`, not `<&0`: duplicating fd 0 onto itself is a no-op and succeeds closed.)
+{ : 3<&0; } 2>/dev/null || exec 0</dev/null
 command -v smokin >/dev/null 2>&1 || exit 0
 
 # WAS ANYTHING STILL RUNNING? Captured on Claude Code 2.1.332 (cc-332-alignment
@@ -51,25 +55,38 @@ command -v smokin >/dev/null 2>&1 || exit 0
 # `python3 -I`: isolated, so a `json.py` in the directory the hook is started in
 # is not imported in place of the real one (R4 — `python3 -` puts cwd first).
 # `utf-8-sig`: a byte-order mark no longer costs the caveat.
-PYBG="$(cat <<'PY'
+# NO HERE-DOCUMENT (T16, the re-check's E6): bash 5.0 and older write one to a
+# temp file, so with file writes capped the reader itself vanished and the caveat
+# with it. The code lives in a single-quoted string, so it holds no single quote.
+# TOLERANT where it is cheap (T16, D8): a UTF-16 payload, a doubled byte-order
+# mark, a raw control character in a string, trailing bytes after the object, a
+# 5,000-digit number, `Running` in another case. Only nesting deep enough to
+# exhaust Python's recursion still loses the caveat.
+PYBG='
 import json, re, sys
 try:
-    tasks = json.loads(sys.stdin.buffer.read().decode("utf-8-sig", "replace")).get("background_tasks") or []
+    raw = sys.stdin.buffer.read()
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        txt = raw.decode("utf-16", "replace")
+    else:
+        txt = raw.decode("utf-8", "replace")
+    txt = txt.lstrip("\ufeff \t\r\n")
+    obj = json.JSONDecoder(strict=False, parse_int=lambda s: 0).raw_decode(txt)[0]
+    tasks = obj.get("background_tasks") or []
 except Exception:
     tasks = []
 kinds = []
 for b in tasks if isinstance(tasks, list) else []:
     k = None
-    if isinstance(b, dict) and b.get("status", "running") == "running":
+    if isinstance(b, dict) and str(b.get("status", "running")).strip().lower() == "running":
         k = b.get("type") or "task"
     elif isinstance(b, str):
         k = b
     if k is not None:
         kinds.append(re.sub(r"[^A-Za-z0-9_-]", "", str(k))[:20] or "task")
 if kinds:
-    print(f"{len(kinds)} still running: {', '.join(sorted(set(kinds)))}")
-PY
-)"
+    print("%d still running: %s" % (len(kinds), ", ".join(sorted(set(kinds)))))
+'
 bg=""
 if command -v python3 >/dev/null 2>&1; then
   bg="$(python3 -I -c "$PYBG" 2>/dev/null)" || bg=""

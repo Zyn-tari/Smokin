@@ -1,5 +1,38 @@
 # Changelog
 
+## Unreleased — count-once, and a stated threat model · 2026-12-01
+
+The fresh re-check of the release below (cc-332-alignment T15) held **7 of 17**, the fourth round in a row
+that did not converge, and found three regressions that release introduced. D33 changes the approach.
+
+- **A stated threat model** (DESIGN): TASK.md is the plan owner's — trusted, careless; everything a worker
+  can write is untrusted.
+- **Count-once** (N3): `**Worktree:**` must occur exactly once in the raw file, on a line beginning
+  `**Worktree:**` or `**Branch:**`; a second mention anywhere grants nothing. The Markdown parser is gone.
+- **Regressions fixed:** a pane string with unquoted shell syntax records its mode as unresolved (T14's
+  operator-stopping reader got seven commands wrong); short clusters read as the CLI reads them (`-dn`,
+  `-nn`); the Stop hook answers with a closed stdin.
+- **Mode:** variadic options and `--append-subagent-system-prompt` take the next token;
+  `--inherit-permission-mode` supplies a mode; the row's note on variadics was wrong and is corrected.
+- **Untrusted data:** the scanner and the `result` fallback split on `\n` only (U+2028 split a valid
+  envelope); the fallback keeps only lines with no `"{}[]\`, whenever an envelope is present; a URL host
+  must be a plain hostname; file-tool paths have no spaces; a non-string tool name is `?`; nothing raises
+  (RecursionError, RuntimeError); claim files never land in `$HOME` or the plan root or through a link;
+  a FIFO at `CLAUDE.md` is left alone; a claim holding `[]` is no holder.
+- **Stop hook:** no here-document (bash ≤ 5.0 wrote it to a temp file); UTF-16, doubled BOMs, raw control
+  characters, trailing bytes, huge numbers and `Running` keep the caveat.
+- **Aliases:** two different dates are two models; a date is dropped only against an undated id.
+- **Records corrected** (T15 E4): the D1 line below, DESIGN's `result` and pane-mode paragraphs, and the
+  `value_flags_note`.
+- **Not solved, documented:** a lone declaration inside a fence or comment is still read (author trust);
+  a path swapped for a link between check and launch; a value fragment with none of `"{}[]\`; the real mode
+  is not read back from the CLI; nesting deep enough to exhaust Python's recursion loses the caveat.
+
+Harnesses: add-dir 152, permission mode 65, model 37, stop hook 42, calibration 40, serialisation 27. The plan's
+`tools/t16-mutrun.sh`: 102 mutants, each killed by its own check, silent control on all six. Run 1 found two dead
+rules (a `\r` strip the segment strip already did; an `@` test the hostname rule already covered — both removed)
+and a literal U+FEFF in the hook where the escape was meant.
+
 ## Unreleased — the header's worktree · 2026-11-30
 
 The fresh re-check of the release below (cc-332-alignment T13) held **8 of 17**. D32: answer all of it.
@@ -12,7 +45,8 @@ The fresh re-check of the release below (cc-332-alignment T13) held **8 of 17**.
 - **The calibration copy obeys the grant** (D2) and never writes through a symlink; the worktree claim
   resolves plan-relative.
 - **No payload through `result`** (D1): with nothing to lift from an envelope, the emitter and the
-  reaper write a sentence pointing at the transcript, never its tail.
+  reaper drop the transcript lines that look like a machine record. *(Corrected by T16: this line
+  first said "a sentence pointing at the transcript, never its tail", which is not what shipped.)*
 - **Refusal targets** (N4): a path only for a file tool, only in a plain alphabet; a URL with an `@`
   after the scheme withholds its host; unknown schemes keep nothing; host capped.
 - **Mode** (N5): `-pn` clusters, `--permission-prompt-tool` and `--max-turns`, pane strings stop at a shell

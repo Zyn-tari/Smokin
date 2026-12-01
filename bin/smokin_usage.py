@@ -96,7 +96,11 @@ def scan(text: str, want):
     blindness as zero.
     """
     out, dropped = [], 0
-    for line in text.splitlines():
+    # `\n` ONLY (T16, the re-check's D1): `splitlines()` also splits at U+2028,
+    # U+2029 and NEL, which JSON does not escape, so a valid one-line envelope
+    # whose payload held one was cut in two, nothing lifted, and the pieces
+    # reached the receipt.
+    for line in text.split("\n"):
         line = line.strip()
         if not line.startswith("{") or len(line) > _MAX_LINE:
             continue
@@ -257,7 +261,7 @@ _FILE_TOOLS = {"Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "NotebookRe
 # A path is kept only in this alphabet. Anything else — `%`, `;`, `&`, `?`, `=`,
 # `@`, quotes, brackets — is how a token rides in something shaped like a path,
 # and an unusual file name losing its target is the safe direction to be wrong.
-_RE_PLAIN_PATH = re.compile(r"[A-Za-z0-9_./~+, -]+")
+_RE_PLAIN_PATH = re.compile(r"[A-Za-z0-9_./~+,-]+")   # no space (T16): "mysql -u root -pSECRET"
 # Schemes a target is kept for. Any other "scheme" is just text before a colon —
 # `SECRET:x@host/r` parsed as scheme `secret…` in T12.
 _URL_SCHEMES = {"http", "https", "ws", "wss", "ftp", "ftps", "sftp", "ssh", "git",
@@ -277,9 +281,9 @@ def _size(val):
 def _url_target(key, val):
     """`scheme://host` for a URL whose host can be named safely; else None.
 
-    An `@` anywhere after the scheme withholds the host: an unencoded `/` in
-    userinfo (`https://SECRET/part@github.com`) moved T12's parse onto the secret,
-    and `#@` / `?@` did the same. A scheme outside `_URL_SCHEMES` keeps nothing.
+    The authority must be a plain hostname (T16), which also withholds userinfo
+    (`user:SECRET@host`) and `https://SECRET/part@github.com` (no dot in "SECRET").
+    A scheme outside `_URL_SCHEMES` keeps nothing.
     """
     m = re.match(r"([A-Za-z][A-Za-z0-9+.-]{0,15}):", val.strip())
     if not m or m.group(1).lower() not in _URL_SCHEMES:
@@ -288,13 +292,16 @@ def _url_target(key, val):
     rest = val.strip()[m.end():]
     if scheme in ("data", "mailto") or not rest.startswith("//"):
         return f"{scheme}:"
-    if "@" in rest:
-        return f"{scheme}://(host withheld: '@' in the URL)"
-    try:
-        host = urllib.parse.urlsplit(val.strip()).hostname or ""
-    except ValueError:
-        host = ""
-    return f"{scheme}://{host[:_DENIAL_HOST_CAP]}" if host else f"{scheme}:"
+    # A HOSTNAME OR NOTHING (T16): the re-check put a token into the "host"
+    # through `;`, `%3F`, `%40`, `,`, `|` and a non-numeric port, and earlier
+    # through userinfo (`user:SECRET@`), which this also withholds. The authority
+    # must be letters, digits, dots and hyphens, with a dot and a letter TLD, and
+    # an optional numeric port; anything else withholds it.
+    auth = re.split(r"[/?#]", rest[2:], maxsplit=1)[0]
+    m = re.fullmatch(r"((?:[A-Za-z0-9-]{1,63}\.)+[A-Za-z]{2,63})(?::\d{1,5})?", auth)
+    if not m:
+        return f"{scheme}://(host withheld: not a plain hostname)"
+    return f"{scheme}://{m.group(1).lower()[:_DENIAL_HOST_CAP]}"
 
 
 def _denial_target(key: str, val, tool: str = ""):
@@ -321,40 +328,40 @@ def _denial_target(key: str, val, tool: str = ""):
     return f"{key} ({_size(val)} chars)"
 
 
-# A LINE THAT IS PART OF A MACHINE RECORD: one holding `{"` (a record opening —
-# whole, or torn just after its first quote), a `"key":` pair, or a closing
-# `"}` / `"]` (the tail of a torn value). A torn envelope's continuation lands on a
-# line of its own (the two tees in smokin-run race), and its pieces still carry
-# one of those marks; each is probed with a fragment only it catches. Prose
-# rarely carries any.
-_RE_RECORD_LINE = re.compile(r'\{"|"[^"\n]{0,200}"\s*:|"\s*[}\]]')
+# A LINE THAT CAN BE COPIED when an envelope is about: one with no `"`, `{`, `}`,
+# `[`, `]` or backslash. T14 dropped lines carrying a record's marks and kept the
+# rest; the re-check found pieces that carried none of those marks and still held
+# the payload — a pretty-printed array element, `key = \"SECRET\"`. Keeping only
+# lines that cannot be part of a JSON value except as bare text is the safe side.
+_RE_PLAIN_LINE = re.compile(r'[^"{}\[\]\\]*')
 
 
 def fallback_result(text: str, row: dict):
-    """The receipt's `result` when nothing could be lifted: the 20-line tail — for a
-    row that declares an envelope (`result_from`), with the machine-record lines
-    taken out.
+    """The receipt's `result` when nothing could be lifted: the 20-line tail — but
+    when an envelope is about, only its plain lines.
 
-    THE TAIL WAS THE ENVELOPE (T14, the re-check's D1). With `result: ""`, an
-    `error_max_turns` envelope that has no `result` key, a torn line or an envelope
-    too long to scan, nothing is lifted, and the tail that took its place was the
-    raw envelope — `permission_denials[].tool_input` and all, the very payload
-    `denials_from` keeps out. So for an envelope row each line that looks like a
-    record, torn or whole, stays in the transcript, and a note says so FIRST — the
-    tail still ends on the worker's last words. Cutting at the first record line
-    instead (the first version of this fix) took away the prose a hung worker
-    printed after an early torn line, which tests/test-usage.py keeps on purpose.
-    A row with no envelope keeps the plain tail (the silent control). NOT SOLVED:
-    a fragment from the middle of a very long value with no quote or brace in it.
+    THE TAIL WAS THE ENVELOPE (T14, the re-check's D1): with nothing to lift, the
+    tail that took the result's place was the raw envelope, a refused call's
+    `tool_input` included. "An envelope is about" is the row declaring one
+    (`result_from`) OR any line holding `{"` — T15 got the raw envelope through an
+    unparseable runtimes.json and a row with no `result_from`. Then only lines
+    with none of `"{}[]` or a backslash are kept, a note first saying so; the worker's prose stays,
+    which tests/test-usage.py keeps on purpose. Split on `\n` only, like the
+    scanner. A transcript with no envelope keeps the plain tail (the control).
+    NOT SOLVED: a piece of a long value that holds none of those six characters.
     """
-    lines = (text or "").splitlines()
-    if not isinstance((row or {}).get("result_from"), dict):
+    lines = (text or "").split("\n")
+    if lines and lines[-1] == "":
+        lines = lines[:-1]
+    envelope = isinstance((row or {}).get("result_from"), dict) or any('{"' in ln for ln in lines)
+    if not envelope:
         return "\n".join(lines[-20:])
-    kept = [ln for ln in lines if not _RE_RECORD_LINE.search(ln)]
+    kept = [ln for ln in lines if _RE_PLAIN_LINE.fullmatch(ln)]
     tail = "\n".join(kept[-20:])
     if len(kept) < len(lines):
-        tail = ("(machine-record lines not copied — see .smokin/transcript.log; an envelope "
-                "can hold a refused call's input)" + ("\n" + tail if tail else ""))
+        tail = ("(lines that could be part of a machine record are not copied — see "
+                ".smokin/transcript.log; an envelope can hold a refused call's input)"
+                + ("\n" + tail if tail else ""))
     return tail
 
 
@@ -388,7 +395,9 @@ def denials_from(text: str, row: dict):
         inp = d.get("tool_input") if isinstance(d.get("tool_input"), dict) else {}
         key = next((k for k in _DENIAL_TARGET_KEYS if inp.get(k)), None)
         # CAPPED: the re-check passed a 100,000-character tool name through whole.
-        tool = str(d.get("tool_name") or "?")
+        # A STRING OR "?" (T16): a non-string tool_name was stringified, its first
+        # 64 characters kept — a dict holding a secret included.
+        tool = d.get("tool_name") if isinstance(d.get("tool_name"), str) else "?"
         out.append({"tool": tool[:_DENIAL_TOOL_CAP],
                     "target": _denial_target(key, inp[key], tool) if key else None})
     return out
@@ -432,8 +441,22 @@ def _bare(model):
     name one model, and so do `claude-haiku-4-5-20251001` and `claude-haiku-4-5`
     (the re-check's D6 had all three recorded as mismatches)."""
     m = re.sub(r"\[[^\]]*\]$", "", (model or "").strip().lower())
-    m = re.sub(r"^claude-", "", m)
-    return re.sub(r"-\d{8}$", "", m)
+    return re.sub(r"^claude-", "", m)
+
+
+_RE_DATED = re.compile(r"-\d{8}$")
+
+
+def _same_model(a, b):
+    """Exact, except that a dated id and its UNDATED form name one model. Two
+    different dates are two models (T16: T14 stripped both, so
+    `claude-3-5-sonnet-20240620` matched `…-20241022`)."""
+    a, b = _bare(a), _bare(b)
+    if a == b:
+        return True
+    if bool(_RE_DATED.search(a)) != bool(_RE_DATED.search(b)):
+        return _RE_DATED.sub("", a) == _RE_DATED.sub("", b)
+    return False
 
 
 def model_check(requested, observed):
@@ -470,8 +493,8 @@ def model_check(requested, observed):
     # ON THE BARE NAME: the `1` in `opus[1m]` made an alias read as an exact id,
     # so `opus[1m]` answered by `claude-opus-5-5` was a mismatch (re-check R1).
     if re.search(r"\d", req):
-        out["match"] = _bare(observed[0]) == _bare(requested)
-        if not out["match"] and any(_bare(o) == _bare(requested) for o in observed):
+        out["match"] = _same_model(observed[0], requested)
+        if not out["match"] and any(_same_model(o, requested) for o in observed):
             out["note"] = "the requested model answered, but not most of the turn"
     else:
         out["match"] = _family(observed[0]) == _family(requested)

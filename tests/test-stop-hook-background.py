@@ -182,6 +182,30 @@ stub(["  verdict  T1  PASS", "1 of 1 verified " + "y" * 1000])
 rc, msg, ok, _ = hook(payload([]))
 chk("the tally is cut at 300 bytes", ("y" * 250 in msg, "y" * 300 in msg), (True, False))
 
+print("\n=== 2e · the re-check of T14 (T15/RECHECK.md): closed stdin, old bash, odd JSON ===")
+stub(["  verdict  T1  PASS", "1 of 1 verified · see PROGRESS.md"])
+t0 = __import__("time").monotonic()
+try:
+    rc, msg, ok, _ = hook("", prefix="exec 0<&-;")
+except subprocess.TimeoutExpired:
+    rc, msg, ok = "hung", "", False
+chk("E1: with stdin closed the hook answers, at once", (rc, ok, bool(msg)), (0, True, True))
+rc, msg, ok, _ = hook(BIGP, prefix="export BASH_COMPAT=50; ulimit -f 0;")
+chk("E6: bash-5.0 here-document behaviour with writes capped keeps the caveat (no here-document)",
+    "1 still running: shell" in msg, True)
+ODD = [
+    ("UTF-16 with a byte-order mark", payload([RUNNING]).encode("utf-16")),
+    ("two byte-order marks", b"\xef\xbb\xbf\xef\xbb\xbf" + payload([RUNNING]).encode()),
+    ("a raw control character in a string",
+     json.dumps({"x": "a\u0001b", "background_tasks": [RUNNING]}).replace("\\u0001", "\x01").encode()),
+    ("trailing bytes after the object", payload([RUNNING]).encode() + b"\x00garbage"),
+    ("a 5,000-digit number", ('{"n": ' + "9" * 5000 + ', "background_tasks": ' + json.dumps([RUNNING]) + '}').encode()),
+    ("status 'Running'", payload([dict(RUNNING, status="Running")]).encode()),
+]
+for label, data in ODD:
+    rc, msg, ok, _ = hook(data)
+    chk(f"D8: {label} keeps the caveat", (rc, ok, "1 still running" in msg), (0, True, True))
+
 print("\n=== 3 · the notes that ride with it ===")
 deb = (ROOT / "bin" / "smokin-debrief").read_text()
 chk("smokin-debrief keeps its wait, and says why (2.1.331)",

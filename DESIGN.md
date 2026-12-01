@@ -628,6 +628,21 @@ applied.
 > through a symlink, and the worktree claim resolves plan-relative too. Still not solved: a directory
 > swapped for a link between the check and the launch is followed (the argv carries a path).
 >
+> **Corrected by T16 — the header parser is gone (D33).** A third re-check broke the header-block
+> parser with a `~~~` fence, a setext heading, a quoted field line and a U+2028 inside a prose line:
+> Markdown is a format this tool does not own, and every parser of it leaked. The rule now is
+> **count-once**: the literal `**Worktree:**` must occur exactly once in the raw file, on a line that
+> begins `**Worktree:**` or `**Branch:**` (Grillin's template line); a second mention anywhere —
+> prose, fence, quote, comment — grants nothing, loudly. Nothing in the file is parsed as Markdown.
+>
+> **The threat model, stated (D33).** *TASK.md is written by the plan owner*: trusted, careless.
+> Rules over it guard against carelessness — a stray second mention costs the grant — and a lone
+> declaration inside a fence or a comment is still read, which only an author hiding it would mind.
+> *Everything a worker can write is untrusted*: the envelope, the transcript, the files at the claim
+> and calibration targets. Rules over those must hold against an adversary: no secret into the
+> receipt through any field or through `result`, nothing written through a link or into a FIFO, and
+> no input that raises out of the tick.
+>
 > **The pane worker's permission mode is declared, not inherited** (also 2026-11-30). Claude Code
 > 2.1.284 made a session with no `--permission-mode` start in auto mode, on every plan and
 > provider; re-measured on 2.1.332. The pane row passed none, so since 2.1.284 pane workers ran
@@ -646,11 +661,18 @@ applied.
 > value and never a flag, and the token after any flag in the row's `value_flags` is that flag's
 > value whatever it looks like (`--append-system-prompt --dangerously-skip-permissions` ran in
 > acceptEdits). Only required-value flags need listing: the CLI never takes a `-`-token as an
-> optional or variadic value. Since T14 a short cluster ending in a value flag (`-pn`) takes its value,
-> a pane string is read only to its first shell operator or comment, a `$MODE` is recorded as
-> unresolved, and every record says the mode is the one **requested**: `disableAutoMode` and
-> `disableBypassPermissionsMode` in settings turned a requested mode into `default`, and the record
-> cannot see settings.
+> optional value. Every record says the mode is the one **requested**: `disableAutoMode` and
+> `disableBypassPermissionsMode` in settings turned a requested mode into `default`, the record cannot
+> see settings, and the `-p` envelope carries no mode to read back (measured 2026-12-01).
+>
+> **Corrected by T16.** T14 read a pane string up to its first shell operator, and seven commands a
+> shell runs differently came out wrong (`claude </dev/null --dangerously-skip-permissions` recorded
+> no mode; the CLI ran bypassPermissions). Now a pane string holding unquoted shell syntax is
+> **unresolved** — never a guess. A variadic option takes at least the next token (an earlier note
+> said it never takes a `-` token; the CLI disagreed), a short cluster's value-taking letter takes the
+> rest of the cluster or, as the last letter, the next token, and `--inherit-permission-mode` supplies
+> the mode when none is passed. Reading the mode the CLI actually ran in back from its Stop payload
+> is the verdict this record should become; it needs a per-dispatch hook, not built.
 
 ---
 
@@ -862,8 +884,11 @@ length and not one word of it: the re-check found the first word of a command ca
 (`API_KEY=sk-… curl`). After the second re-check (T14) a path is kept only for a file tool and
 only in a plain alphabet, a URL withholds its host when an `@` appears anywhere after the scheme,
 and an unknown scheme keeps nothing; a token as a plain path segment of a file tool is still kept.
-When nothing can be lifted from an envelope, `result` is a sentence pointing at the transcript —
-never its tail, which for an envelope runtime is the envelope, a refused call's input included. It keeps the same absent-versus-zero rule as cost: `[]` is "nothing
+When nothing can be lifted from an envelope, `result` is the transcript tail with only the lines
+that cannot be part of a machine record — no `"{}[]` or backslash — and a note saying the rest stayed
+in the transcript. (T14's first version wrote only a sentence, which dropped a hung worker's prose;
+its second filtered marked lines, which pieces without the marks got through; T16 keeps plain lines
+only, and applies it whenever an envelope is present, whatever the row says.) It keeps the same absent-versus-zero rule as cost: `[]` is "nothing
 was refused", no key is "this runtime cannot say". A fourth, `model_from`, reads **which model answered**: the envelope has no
 top-level model field, and the model is a key of `modelUsage` — ranked by output tokens, because a
 side request on a smaller model adds a second key. The receipt's `model` compares it with what

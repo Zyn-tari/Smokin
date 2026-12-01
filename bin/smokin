@@ -1459,53 +1459,46 @@ def model_argv(row: dict, model):
 WORKTREE_NONE = {"none", "-", "—", "–", "n/a", "na", "no", "null", "tbd", "--", "(none)", "none."}
 
 
-def header_worktree(text: str):
-    """(value, why): the `**Worktree:**` the task's HEADER declares, or ("", why).
+_RE_WT_MARK = re.compile(r"\*\*Worktree:\*\*", re.I)
+_RE_FIELD_LINE = re.compile(r"\*\*(?:Worktree|Branch):\*\*", re.I)
 
-    THE FIELD IS THE HEADER'S, NOT THE PROSE'S (T14, cc-332-alignment). T12 read it
-    with an unanchored regex that took the first match anywhere in TASK.md, so
-    "Do NOT set `**Worktree:** repo`" in a Steps list granted the main checkout,
-    "T3 declares **Worktree:** wt3" granted another task's worktree, and an empty
-    field took a path from the line below — the re-check measured every one. D31
-    says no prose is read; this is what makes that true. A declaration counts only:
-      - in the header block, before the first `##` heading;
-      - outside a code fence, an HTML comment and a `>` quote;
-      - as a `·`-separated segment that STARTS with `**Worktree:**` — Grillin's
-        template puts it after `**Branch:** … ·`;
-      - on that one line: the value never continues onto the next.
-    Two declarations are not resolved by picking one: no grant, and a note.
+
+def header_worktree(text: str):
+    """(value, why): the task's one `**Worktree:**`, or ("", why).
+
+    COUNT-ONCE (D33, T16). Two versions parsed Markdown to find "the header's"
+    declaration, and two re-checks broke each one — a `~~~` fence, a setext
+    heading, a quoted field line, a U+2028 inside a prose line. Markdown is a
+    format this tool does not own. So nothing here parses it. The rule is:
+      - the literal `**Worktree:**` (any case) occurs EXACTLY ONCE in the raw
+        file — a second mention anywhere, prose, fence, quote or comment, and
+        nothing is granted, loudly;
+      - the line holding it (split on `\n` only; a CRLF's `\r` goes with the
+        segment's whitespace)
+        BEGINS with `**Worktree:**` or `**Branch:**` — Grillin's template line
+        is `**Branch:** … · **Worktree:** …` — with nothing before it, not
+        even a space or a `>`;
+      - the value is that `·` segment's text, a bare path.
+    THREAT MODEL (DESIGN §2): TASK.md is written by the plan owner — trusted,
+    careless. A careless second mention costs the grant; a lone declaration
+    inside a fence or comment is still read as the declaration, which only an
+    author who meant to hide it would mind.
     """
-    found, in_fence, in_comment = [], False, False
-    for ln in text.splitlines():
-        s = ln.strip()
-        if in_comment:
-            if "-->" in s:
-                in_comment = False
-            continue
-        if s.startswith("```"):
-            in_fence = not in_fence
-            continue
-        if in_fence:
-            continue
-        if s.startswith("<!--"):
-            in_comment = "-->" not in s[4:]
-            continue
-        if re.match(r"#{2,}\s", s):
-            break
-        # Each `·`-separated segment must itself START with the field: a quote
-        # (`> **Worktree:**`), a sentence ("T3 declares **Worktree:** …") or a
-        # field mid-segment never does.
-        for seg in s.split("·"):
-            seg = seg.strip()
-            m = re.match(r"\*\*Worktree:\*\*[ \t]*(.*)$", seg, re.I)
-            if m:
-                found.append(m.group(1).strip())
-    if not found:
+    marks = _RE_WT_MARK.findall(text)
+    if not marks:
         return "", "the task declares no **Worktree:**"
-    if len(found) > 1:
-        return "", (f"the task's header declares **Worktree:** {len(found)} times — "
-                    f"which one is meant is not guessed")
-    v = found[0]
+    if len(marks) > 1:
+        return "", (f"**Worktree:** appears {len(marks)} times in TASK.md — a grant needs "
+                    f"exactly one, so which is meant is not guessed")
+    line = next(ln for ln in text.split("\n") if _RE_WT_MARK.search(ln))
+    if not _RE_FIELD_LINE.match(line):
+        return "", ("the one **Worktree:** is not on a field line — a line that begins "
+                    "with **Worktree:** or **Branch:**")
+    seg = next(s.strip() for s in line.split("·") if _RE_WT_MARK.search(s))
+    m = re.match(r"\*\*Worktree:\*\*[ \t]*(.*)$", seg, re.I)
+    if not m:
+        return "", "the **Worktree:** is not at the start of its · segment"
+    v = m.group(1).strip(" \t")
     if len(v) > 2 and v.startswith("`") and v.endswith("`") and v.count("`") == 2:
         v = v[1:-1]
     v = v.rstrip("/") or v               # a bare `/` stays `/` (T12)
@@ -1529,7 +1522,7 @@ def worktree_path(plan: "Plan", t: "Task"):
     try:
         p = Path(os.path.expanduser(raw))
         return (p if p.is_absolute() else plan.root / p), None
-    except (OSError, ValueError) as e:
+    except Exception as e:               # RuntimeError from HOME='~' (T15)
         return None, f"**Worktree:** {raw[:80]!r} is not a usable path ({type(e).__name__})"
 
 
@@ -1593,7 +1586,8 @@ def worktree_checked(plan: "Plan", t: "Task"):
             return None, (f"{shown} not granted: it is not the root of a git work tree "
                           f"({gwhy}), and a grant is for the checkout a task changes"), wt
         return real, None, wt
-    except (OSError, ValueError) as e:
+    except Exception as e:               # T15: a 1000-link chain raised RecursionError,
+        # HOME='~' RuntimeError — neither an OSError nor a ValueError.
         return None, f"{str(wt)[:120]!r} not granted: it could not be checked ({type(e).__name__})", wt
 
 
@@ -1630,41 +1624,81 @@ def task_dirs(plan: "Plan", t: "Task"):
     return [str(real)], notes
 
 
+_SHELL_SYNTAX = set("$`<>|&;(){}*?[]\n")
+
+
+def _shell_syntax(s: str):
+    """The first character a SHELL would interpret in `s` outside quotes, else None.
+
+    Single quotes hide everything; inside double quotes `$` and a backtick still
+    expand; a backslash escapes the next character; `#` and `~` count only at the
+    start of a word. Not a shell — just enough to know when this file would be
+    guessing at what one does.
+    """
+    q, i, word_start = None, 0, True
+    while i < len(s):
+        c = s[i]
+        if q == "'":
+            if c == "'":
+                q = None
+        elif q == '"':
+            if c == "\\":
+                i += 1
+            elif c == '"':
+                q = None
+            elif c in "$`":
+                return c
+        elif c == "\\":
+            i += 1
+            word_start = False
+        elif c in "'\"":
+            q = c
+            word_start = False
+        elif c in " \t":
+            word_start = True
+        else:
+            if c in _SHELL_SYNTAX or (word_start and c in "#~"):
+                return c
+            word_start = False
+        i += 1
+    return None
+
+
 def permission_mode(row: dict, command):
-    """{"mode", "source"}: the permission mode a worker was started in, read from
-    the command that was actually sent — never from a second copy of it.
+    """{"mode", "source"}: the permission mode a worker was REQUESTED to run in, read
+    from the command that was actually sent — never from a second copy of it.
 
     WHY IT IS RECORDED AT ALL. Claude Code 2.1.284 made an interactive session
-    with no `--permission-mode` start in AUTO MODE, on every plan and provider —
-    measured again on 2.1.332 (cc-332-alignment T1). Smokin's pane row passed no
-    mode, so pane workers ran under auto mode's classifier while headless workers
-    ran in `acceptEdits`, and the dispatch record said neither.
+    with no `--permission-mode` start in AUTO MODE — measured again on 2.1.332
+    (cc-332-alignment T1). Smokin's pane row passed no mode, so pane workers ran
+    under auto mode's classifier while headless workers ran in `acceptEdits`, and
+    the dispatch record said neither.
 
-    `command` is the pane's shell string (tokenised with shlex, as the pane's
-    shell will) or the headless ARGV LIST, exactly as launched — persona, model,
-    effort and dir flags included. Read the way the CLI reads it, each rule a
-    case T8 or the re-check measured against the CLI's own Stop payload:
-      - the LAST occurrence wins, and `--flag=value` counts;
-      - a row-declared override (`permission_overrides`) forces its mode;
-      - reading stops at `--`: what follows is a prompt, not an option;
-      - a token containing whitespace is a value, never a flag — the CLI ran
-        `--append-system-prompt '--permission-mode=plan is never used here'` in
-        acceptEdits, and the first version recorded "plan is never used here";
-      - the next token after a flag in the row's `value_flags` is that flag's
-        value, whatever it looks like: `--append-system-prompt
-        --dangerously-skip-permissions` ran in acceptEdits too. Only flags with a
-        REQUIRED value need listing — an optional or variadic value is never
-        taken from a token that starts with `-`, so it cannot hide a flag.
-      - (T14) a short-flag cluster ending in a value flag (`-pn`) takes the
-        next token as its value — the CLI ran `-pn --dangerously-skip-permissions`
-        in acceptEdits; a pane string is read only up to its first shell
-        operator or comment (`;`, `&&`, `|`, `#`), because the shell runs the
-        rest as another command; a mode holding `$` or a backtick is a shell
-        expansion this file cannot resolve, and is recorded as unresolved.
-    The flag's name still comes from the row. NOT VISIBLE HERE, and said in every
-    record: settings can override the requested mode — `disableAutoMode` turned
-    a requested `auto` into `default`, `disableBypassPermissionsMode` did the same
-    to `bypassPermissions` (T13, measured with the CLI's Stop payload).
+    `command` is the headless ARGV LIST, exactly as launched, or the pane's shell
+    string. Read the way the CLI's option parser reads it, each rule measured
+    against the CLI's own Stop payload (T8, T13, T15):
+      - the LAST `--permission-mode` wins, and `--flag=value` counts; a row-declared
+        override (`permission_overrides`) forces its mode; reading stops at `--`;
+      - a token containing whitespace is a value, never a flag;
+      - the token after a flag in the row's `value_flags` is its value whatever it
+        looks like — required-value flags AND variadic ones (`--allowedTools
+        --permission-mode=plan` ran in acceptEdits: a variadic takes at least the
+        next token, `-` or not; T15 refuted the older note that said otherwise);
+      - a short cluster reads letter by letter: a letter that takes a value takes
+        the REST of the cluster if any is left (`-nn`, `-dn` left the next token
+        alone: the CLI ran plan), and only as the LAST letter the next token
+        (`-pn X`); `optional_value_flags` (`-d`) take the rest and never a token;
+      - `permission_fallback_flag` (`--inherit-permission-mode`) supplies the mode
+        when no `--permission-mode` was passed (measured: plan).
+    A PANE STRING WITH SHELL SYNTAX IS NOT READ AT ALL (D33). T14 tokenised it and
+    stopped at the first operator, and seven commands a shell runs differently
+    came out wrong — `claude </dev/null --dangerously-skip-permissions` recorded
+    no mode while the CLI ran bypassPermissions. A redirection, a pipe, `$`, a
+    glob, a brace, a comment, a newline outside quotes: the record says
+    unresolved, which is true, rather than a guess, which was not.
+    NOT VISIBLE HERE, said in every record: settings can override the requested
+    mode (`disableAutoMode`, `disableBypassPermissionsMode` → `default`, T13), and
+    the `-p` envelope carries no mode to read back (measured 2026-12-01).
     """
     tmpl = (row or {}).get("permission_flag")
     if not tmpl or "{MODE}" not in tmpl:
@@ -1674,19 +1708,20 @@ def permission_mode(row: dict, command):
     if isinstance(command, (list, tuple)):
         toks = [str(x) for x in command]
     else:
+        ch = _shell_syntax(command or "")
+        if ch is not None:
+            return {"mode": None,
+                    "source": f"unresolved: the pane command holds shell syntax ({ch!r} outside "
+                              f"quotes) that a shell interprets, not this reader"}
         try:
-            lex = shlex.shlex(command or "", posix=True, punctuation_chars=True)
-            lex.whitespace_split = True
-            toks = []
-            for tok in lex:
-                if tok and all(c in "();<>|&" for c in tok):
-                    break                # the shell runs what follows as another command
-                toks.append(tok)
+            toks = shlex.split(command or "")
         except ValueError:
-            toks = (command or "").split()
+            return {"mode": None, "source": "unresolved: the pane command does not tokenise"}
     overrides = (row or {}).get("permission_overrides") or {}
     takes = set((row or {}).get("value_flags") or ())
-    mode, forced, i = None, None, 0
+    optional = set((row or {}).get("optional_value_flags") or ())
+    fallback = (row or {}).get("permission_fallback_flag")
+    mode, forced, inherited, i = None, None, None, 0
     while i < len(toks):
         tok = toks[i]
         if tok == "--":
@@ -1703,29 +1738,37 @@ def permission_mode(row: dict, command):
             continue
         elif tok.startswith(flag + "="):
             mode = tok[len(flag) + 1:]
+        elif fallback and tok == fallback:
+            if i + 1 < len(toks):
+                inherited = toks[i + 1]
+            i += 2
+            continue
         elif tok in takes:
             i += 2
             continue
-        elif re.fullmatch(r"-[A-Za-z]{2,}", tok) and f"-{tok[-1]}" in takes:
-            i += 2                       # `-pn VALUE`: the cluster's last flag takes it
-            continue
+        elif re.fullmatch(r"-[A-Za-z]{2,}", tok):
+            letters = tok[1:]
+            for k, c in enumerate(letters):
+                if f"-{c}" in optional:
+                    break                # the rest of the cluster is its value, or nothing
+                if f"-{c}" in takes:
+                    if k == len(letters) - 1:
+                        i += 1           # last letter: the next token is its value
+                    break                # otherwise the rest of the cluster is
         i += 1
     if forced:
         return {"mode": overrides[forced],
                 "source": f"{forced} in the command sent; it overrides any {flag}"}
+    note = ("the mode REQUESTED; settings such as disableAutoMode or "
+            "disableBypassPermissionsMode can override it, and this record cannot see them")
+    if mode is None and inherited is not None:
+        return {"mode": inherited, "source": f"{fallback} in the command sent, no {flag} — {note}"}
     if mode is None:
         return {"mode": None,
                 "source": "none passed — the runtime's own default applies (Claude Code "
                           "2.1.284 and later: auto mode, unless settings set "
                           "permissions.defaultMode)"}
-    if any(c in mode for c in "$`"):
-        return {"mode": None,
-                "source": f"unresolved: the command passes {mode[:40]!r}, a shell expansion "
-                          f"this file cannot evaluate"}
-    return {"mode": mode, "source": "the command this dispatch sent — the mode REQUESTED; "
-                                    "settings such as disableAutoMode or "
-                                    "disableBypassPermissionsMode can override it, and "
-                                    "this record cannot see them"}
+    return {"mode": mode, "source": f"the command this dispatch sent — {note}"}
 
 
 def dir_argv(row: dict, dirs):
@@ -1865,6 +1908,10 @@ def place_calibration(plan: "Plan", t: "Task"):
         if dst.is_symlink():
             return {"placed": False, "path": str(dst),
                     "why": "CLAUDE.md there is a symlink — not written through"}
+        # NOT A FIFO (T16, E3): reading a named pipe at CLAUDE.md hung the tick.
+        if dst.exists() and not dst.is_file():
+            return {"placed": False, "path": str(dst),
+                    "why": "CLAUDE.md there is not a regular file — not touched"}
         if dst.exists() and CALIB_MARK not in dst.read_text(errors="replace")[:512]:
             return {"placed": False, "path": str(dst),
                     "why": "a CLAUDE.md this tool did not write is already there — "
@@ -2035,6 +2082,8 @@ def worktree_holder(wt: str):
         rec = json.loads((Path(wt) / WORKTREE_CLAIM).read_text())
     except (OSError, ValueError):
         return None
+    if not isinstance(rec, dict):
+        return None                      # T15: a claim holding `[]` raised AttributeError
     root = Path(rec.get("plan", ""))
     if not Path(rec.get("task_dir", "")).is_dir() or not root.is_dir():
         return None                      # the plan it belonged to is gone
@@ -2060,17 +2109,29 @@ def worktree_claim_path(plan: "Plan", t: "Task"):
     if wt is None:
         return ""
     try:
-        return os.path.realpath(wt)
-    except (OSError, ValueError):
+        real = Path(os.path.realpath(wt))
+        home = Path(os.path.realpath(Path.home()))
+        # NOT WHERE THE GRANT REFUSES ON WIDTH (T16, the re-check's E2): the claim
+        # file landed in $HOME (`**Worktree:** ~`) and in the plan root.
+        if (not real.is_dir() or real == Path("/") or real == home or real in home.parents
+                or real == Path(os.path.realpath(plan.root))):
+            return ""
+        return str(real)
+    except Exception:
         return ""
 
 
 def claim_worktree(wt: str, plan: "Plan", t: "Task", where=""):
+    body = json.dumps({"plan": str(plan.root), "task": t.id, "task_dir": str(t.dir),
+                       "agent": t.agent or None, "at": now(),
+                       "where": str(where or "")}, indent=1) + "\n"
     try:
-        (Path(wt) / WORKTREE_CLAIM).write_text(json.dumps(
-            {"plan": str(plan.root), "task": t.id, "task_dir": str(t.dir),
-             "agent": t.agent or None, "at": now(),
-             "where": str(where or "")}, indent=1) + "\n")
+        # NEVER THROUGH A LINK (T16, E2): a dangling claim-file symlink was written
+        # through to a file outside the worktree.
+        fd = os.open(str(Path(wt) / WORKTREE_CLAIM), os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+                     | getattr(os, "O_NOFOLLOW", 0), 0o644)
+        with os.fdopen(fd, "w") as fh:
+            fh.write(body)
     except OSError:
         pass                             # a worktree we cannot write to is not ours
 

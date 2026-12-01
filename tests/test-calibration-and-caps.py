@@ -177,6 +177,15 @@ try:
     rec = tick(plan("link", calib="# x\n", worktree=str(wl)))
     chk("a dangling CLAUDE.md symlink is not written through", outside.exists(), False)
     chk("...and the record says why", "symlink" in rec["calibration"].get("why", ""), True)
+    wf = gitrepo(LAB / "wt-fifo")
+    os.mkfifo(wf / "CLAUDE.md")                     # T15 E3: reading it hung the tick
+    try:
+        rec = tick(plan("fifo", calib="# x\n", worktree=str(wf)))
+        why = rec["calibration"].get("why", "")
+    except subprocess.TimeoutExpired:
+        rec, why = None, "hung"
+    chk("E3: a named pipe at CLAUDE.md is not read and not written — the tick returns",
+        "not a regular file" in why, True)
 
     print("\n=== 5 · CONTROL · a dry run touches nothing a worker would see ===")
     wt2 = gitrepo(LAB / "wt-dry")

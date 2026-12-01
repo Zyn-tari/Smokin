@@ -108,6 +108,9 @@ chk("D6: claude-haiku-4-5 answered by claude-haiku-4-5-20251001 is a match",
 chk("D6: opus-5-5 answered by claude-opus-5-5 is a match", mc("opus-5-5", ["claude-opus-5-5"])["match"], True)
 r = mc("inherit", ["claude-opus-5-5"])
 chk("D6: 'inherit' names no single model", (r["match"], "names no single model" in (r["note"] or "")), (None, True))
+chk("E7: two DIFFERENT dates are two models",
+    (mc("claude-haiku-4-5-20251001", ["claude-haiku-4-5-20260101"])["match"],
+     mc("claude-3-5-sonnet-20240620", ["claude-3-5-sonnet-20241022"])["match"]), (False, False))
 chk("SILENT CONTROL: a dated id of an OLDER model is still a mismatch",
     mc("claude-opus-5-5", ["claude-opus-5-20260101"])["match"], False)
 chk("SILENT CONTROL: an exact id with a suffix is still checked exactly",

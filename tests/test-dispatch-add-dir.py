@@ -250,20 +250,75 @@ for label, kw in [
          {"steps": (f"1. Do NOT set `**Worktree:** {REPO}` — it is the main checkout.",)}),
         ("'T3 declares **Worktree:** …' in the header's prose",
          {"extra": f"T3 declares **Worktree:** {REPO}"}),   # ends on a bare path: only anchoring refuses it
-        ("a fenced example in the header", {"extra": f"```\n**Worktree:** {REPO}\n```"}),
         ("a `>` quote", {"extra": f"> **Worktree:** {REPO}"}),
-        ("a multi-line HTML comment", {"extra": f"<!-- example:\n**Worktree:** {REPO}\n-->"}),
         ("an empty field with a path on the next line", {"extra": f"**Worktree:**\n{REPO}"}),
-        ("a field line in a body section, below the header",
-         {"steps": ("1. work", "", "## Notes", f"**Worktree:** {REPO}")})]:
+        # T15's, each a lone mention that is not on a field line (count-once, D33):
+        ("a quoted Branch-first line", {"extra": f"> **Branch:** t1 · **Worktree:** {REPO}"}),
+        ("prose holding a Branch-first run",
+         {"extra": f"Do NOT set any of these: **Branch:** main · **Worktree:** {REPO} · anything else."}),
+        ("an inline code span", {"extra": f"`**Worktree:** {REPO}`"}),
+        ("an indented code block", {"extra": f"    **Worktree:** {REPO}"}),
+        ("a bullet", {"extra": f"- **Worktree:** {REPO}"}),
+        ("a U+2028 inside a prose line", {"extra": f"see x\u2028**Worktree:** {REPO}"})]:
     d, n = grant([], **kw)
     chk(f"N3: {label} grants nothing", d, [])
-d, n = grant([], extra=f"**Worktree:** {WT}",
-             steps=(f"1. Never use `**Worktree:** {REPO}`.",))
-chk("N3: prose naming another worktree below the real field does not displace it", d, [str(WT)])
+# COUNT-ONCE (D33): a second mention ANYWHERE costs the grant — loudly — rather
+# than being parsed away. Each of these granted the prose's path under T14 or T15.
+for label, kw in [
+        ("prose in Steps", {"extra": f"**Worktree:** {WT}", "steps": (f"1. Never use `**Worktree:** {REPO}`.",)}),
+        ("a `~~~` fence", {"extra": f"**Worktree:** {WT}\n~~~\n**Worktree:** {REPO}\n~~~"}),
+        ("a mid-line comment", {"extra": f"**Worktree:** {WT} <!-- not **Worktree:** {REPO} -->"}),
+        ("a setext heading's body", {"extra": f"**Worktree:** {WT}", "steps": ("Notes", "=====", f"**Worktree:** {REPO}")}),
+        ("a lower-case mention", {"extra": f"**Worktree:** {WT}", "steps": (f"1. no **worktree:** {REPO} here",)})]:
+    d, n = grant([], **kw)
+    chk(f"N3: a second mention in {label} grants NEITHER", d, [])
+    chk("...and the note counts them", any("appears 2 times" in x for x in n), True)
+# AN AUTHOR-TRUST LIMIT, said rather than hidden: a LONE declaration on a field
+# line is read wherever it sits — a fence, a comment, a body section.
+for label, kw in [("in a fence", {"extra": f"```\n**Worktree:** {REPO}\n```"}),
+                  ("in a body section", {"steps": ("1. work", "", "## Notes", f"**Worktree:** {REPO}")})]:
+    d, n = grant([], **kw)
+    chk(f"D33 limit: a lone field-line declaration {label} is read", d, [str(REPO)])
+d, n = grant([], extra=f"**Worktree:** {REPO}\r")
+chk("SILENT CONTROL: a CRLF line's declaration is read (the \\r is not part of the path)", d, [str(REPO)])
 d, n = grant([], extra=f"**Worktree:** {WT}\n**Worktree:** {REPO}")
 chk("N3: a header that declares two worktrees grants neither...", d, [])
 chk("...and the note says it was not guessed", any("2 times" in x for x in n), True)
+# NEVER RAISES, whatever the error (T15): a chain of 1000 symlinks raised
+# RecursionError, HOME='~' RuntimeError.
+prev = REPO
+for k in range(1000):
+    lk = LAB / f"chain-{k}"
+    if not lk.is_symlink():
+        lk.symlink_to(prev)
+    prev = lk
+try:
+    d, n = grant([], wt=str(prev))
+    raised = None
+except Exception as e:
+    d, raised = None, type(e).__name__
+chk("R3: a 1000-link symlink chain raises nothing", raised, None)
+old_home = os.environ.get("HOME")
+os.environ["HOME"] = "~"
+try:
+    d, n = grant([], wt=str(REPO))
+    raised = None
+except Exception as e:
+    d, raised = None, type(e).__name__
+finally:
+    os.environ["HOME"] = old_home
+chk("R3: HOME='~' raises nothing", raised, None)
+# $HOME COMPARED AFTER realpath (health row 14): HOME is a LINK into the repository.
+(REPO / "home-real").mkdir(exist_ok=True)
+HOME_LINK = LAB / "home-link"
+if not HOME_LINK.is_symlink():
+    HOME_LINK.symlink_to(REPO / "home-real")
+os.environ["HOME"] = str(HOME_LINK)
+try:
+    d, n = grant([], wt=str(REPO))
+finally:
+    os.environ["HOME"] = old_home
+chk("health row 14: with HOME a link into the repository, the repository is still refused", d, [])
 d, n = grant([], extra=f"**Branch:** `t1/x` · **Worktree:** `{REPO}`")
 chk("Grillin's template shape (`**Branch:** … · **Worktree:** `…``) is read", d, [str(REPO)])
 
@@ -276,6 +331,33 @@ try:
 finally:
     os.chdir(here)
 chk("a worktree claim resolves against the plan, not the cwd", claim, os.path.realpath(REPO))
+# THE CLAIM FILE (T15, E2): never $HOME, never the plan root, never through a link.
+p = mkplan("g", [], {"fake": {"headless": "bash w.sh"}}, extra="**Worktree:** .")
+plan = S.Plan(p)
+chk("E2: no claim on the plan root", S.worktree_claim_path(plan, plan.tasks["T1"]), "")
+os.environ["HOME"] = str(REPO)
+try:
+    p = mkplan("g", [], {"fake": {"headless": "bash w.sh"}}, extra=f"**Worktree:** {REPO}")
+    plan = S.Plan(p)
+    hc = S.worktree_claim_path(plan, plan.tasks["T1"])
+finally:
+    os.environ["HOME"] = old_home
+chk("E2: no claim on $HOME", hc, "")
+CLW = gitrepo(LAB / "claim-wt")
+outside_claim = LAB / "claim-outside.json"
+(CLW / S.WORKTREE_CLAIM).symlink_to(outside_claim)
+p = mkplan("g", [], {"fake": {"headless": "bash w.sh"}}, extra=f"**Worktree:** {CLW}")
+plan = S.Plan(p)
+S.claim_worktree(str(CLW), plan, plan.tasks["T1"])
+chk("E2: a claim file that is a symlink is not written through", outside_claim.exists(), False)
+(CLW / S.WORKTREE_CLAIM).unlink()
+(CLW / S.WORKTREE_CLAIM).write_text("[]")
+try:
+    held = S.worktree_holder(str(CLW))
+    raised = None
+except Exception as e:
+    held, raised = None, type(e).__name__
+chk("E2: a claim holding [] is no holder, and raises nothing", (held, raised), (None, None))
 
 
 # A PLAN THAT LIVES INSIDE ITS OWN REPOSITORY — the common case — may name that
@@ -372,7 +454,7 @@ LEAKS = [
     ("Bash", {"command": "API_KEY=sk-SECRET-0123 curl https://x"}, "command (37 chars)"),
     ("Bash", {"command": "PGPASSWORD='SECRET' psql"}, "command (24 chars)"),
     ("Monitor", {"command": "cat>.env<<<SECRET"}, "command (17 chars)"),
-    ("WebFetch", {"url": "https://user:SECRET@host.test/x"}, "https://(host withheld: '@' in the URL)"),
+    ("WebFetch", {"url": "https://user:SECRET@host.test/x"}, "https://(host withheld: not a plain hostname)"),
     ("WebFetch", {"url": "https://host.test/tok/SECRET/x?a=SECRET#SECRET"}, "https://host.test"),
     ("WebFetch", {"url": "data:text/plain,SECRET"}, "data:"),
     ("Grep", {"pattern": "SECRET-[0-9]+"}, "pattern (13 chars)"),
@@ -408,11 +490,24 @@ leaked = [LEAKS2[i][1] for i, x in enumerate(dl2) if "secret" in json.dumps(x).l
 chk("N4: none of T13's thirteen path- and URL-shaped payloads reaches the receipt", leaked, [])
 dl3 = U.denials_from(json.dumps({"type": "result", "permission_denials": [
     {"tool_name": "Read", "tool_input": {"file_path": "/srv/" + "p" * 300}},
-    {"tool_name": "WebFetch", "tool_input": {"url": "https://" + "h" * 150 + ".test/x"}},
-    {"tool_name": "Edit", "tool_input": {"file_path": "/repo/src/a b,c+d~.py"}}]}), row) or [{}, {}, {}]
+    {"tool_name": "WebFetch", "tool_input": {"url": "https://" + "a" * 60 + "." + "b" * 60 + ".test/x"}},
+    {"tool_name": "Edit", "tool_input": {"file_path": "/repo/src/a_b,c+d~.py"}}]}), row) or [{}, {}, {}]
 chk("a file tool's plain path is capped at 200", len(dl3[0].get("target") or ""), 200)
 chk("a URL's host is capped at 100", len((dl3[1].get("target") or "").split("://", 1)[-1]), 100)
-chk("SILENT CONTROL: a file tool's plain path is kept whole", dl3[2].get("target"), "/repo/src/a b,c+d~.py")
+chk("SILENT CONTROL: a file tool's plain path is kept whole", dl3[2].get("target"), "/repo/src/a_b,c+d~.py")
+# T15'S, through the URL host and the file-tool path (T15/RECHECK.md, N4).
+LEAKS3 = [("WebFetch", {"url": u}) for u in (
+    "https://api.x.com;token=SECRET/p", "https://api.x.com%3Ftoken=SECRET/p", "https://api.x.com&token=SECRET/p",
+    "https://SECRET%40github.com/o/r", "https://u%3ASECRET%40github.com/", "https://h,SECRET/",
+    "https://h|SECRET", "https://SECRET:x/")] + [
+    ("Read", {"file_path": "mysql -u root -pSECRET db"}), ("Read", {"file_path": "Bearer SECRET"}),
+    ({"name": "SECRET"}, {"file_path": "/tmp/x"})]
+env3 = json.dumps({"type": "result", "permission_denials": [
+    {"tool_name": tool, "tool_input": inp} for tool, inp in LEAKS3]})
+dl5 = U.denials_from(env3, row) or []
+leaked = [LEAKS3[i] for i, x in enumerate(dl5) if "secret" in json.dumps(x).lower()]
+chk("N4: none of T15's eleven host-, path- and tool-shaped payloads reaches the receipt", leaked, [])
+chk("...and a tool name that is not a string is '?'", (dl5[-1:] or [{}])[0].get("tool"), "?")
 dl4 = U.denials_from(json.dumps({"type": "result", "permission_denials": [
     {"tool_name": "Read", "tool_input": {"file_path": "https://example.test/x?k=v"}}]}), row) or [{}]
 chk("a URL in a path field is read as a URL — scheme and host", dl4[0].get("target"), "https://example.test")
@@ -482,7 +577,10 @@ for label, tr in [
         ("error_max_turns, no result key", json.dumps({"type": "result", "subtype": "error_max_turns",
                                                        "permission_denials": DEN})),
         ("a torn envelope, its tail on the next line", "prose first\n" + TORN[:70] + "\n" + TORN[70:]),
-        ("an envelope run on after prose on one line", "warning: slow disk" + TORN)]:
+        ("an envelope run on after prose on one line", "warning: slow disk" + TORN),
+        ("pretty-printed, the secret an array element",
+         '{\n  "type": "result",\n  "permission_denials": [\n    "' + D1_SECRET + '"\n  ]\n}'),
+        ("a torn fragment holding quotes", 'prose\nkey = \\"' + D1_SECRET + '\\"')]:
     pe = LAB / "d1-emit"
     shutil.rmtree(pe, ignore_errors=True)
     (pe / ".smokin" / "dispatch").mkdir(parents=True)
@@ -500,9 +598,22 @@ for label, tr in [
     rr = json.loads((pe / "tasks" / "T1" / "RECEIPT.json").read_text())
     chk(f"D1: emitter, {label} — the payload is nowhere in the receipt", D1_SECRET in json.dumps(rr), False)
     chk("...and `result` says where the transcript is", "transcript.log" in (rr.get("result") or ""), True)
-TAIL30 = [f"line {i}" for i in range(29)] + ['{"a": 1}']
-chk("SILENT CONTROL: a row with no envelope keeps the 20-line tail, JSON-looking lines included",
-    U.fallback_result("\n".join(TAIL30), {}).splitlines(), TAIL30[-20:])
+TAIL30 = [f"line {i} [ok]" for i in range(30)]
+chk("SILENT CONTROL: a transcript with no envelope keeps the 20-line tail, brackets included",
+    U.fallback_result("\n".join(TAIL30), {}).split("\n"), TAIL30[-20:])
+chk("E: an envelope in a row that declares none is still filtered (runtimes.json unreadable, T15)",
+    D1_SECRET in U.fallback_result("prose\n" + TORN, {}), False)
+# U+2028 (T15, D1): a VALID one-line envelope whose payload holds one. JSON does
+# not escape it; `splitlines()` split there, nothing lifted, the pieces leaked.
+ENV_LS = json.dumps({"type": "result", "subtype": "success", "result": "Done.",
+                     "permission_denials": [{"tool_name": "Write", "tool_input": {
+                         "file_path": "/repo/a", "content": "x\u2028" + D1_SECRET + "\u2029y\x85z"}}]},
+                    ensure_ascii=False)
+chk("D1: a U+2028 inside a valid envelope: the result is still lifted",
+    U.lift_result(ENV_LS + "\n", FULL["fake"]), "Done.")
+chk("...and the refusal is still read", (U.denials_from(ENV_LS + "\n", row) or [{}])[0].get("tool"), "Write")
+chk("...and if it ever reaches the fallback, no piece of it is copied",
+    D1_SECRET in U.fallback_result(ENV_LS + "\n", {}), False)
 # TORN PIECES, each carrying the secret and each caught by ONE mark only, so no
 # mark hides behind another (probe shape nine).
 for label, frag in (('a value\'s closing `"}`', f'KEY={D1_SECRET}"}}]}}'),
