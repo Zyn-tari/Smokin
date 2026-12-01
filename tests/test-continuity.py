@@ -1318,6 +1318,10 @@ print("\n=== D35 · a field in a sentence is not a field ===")
 # or after the ` · ` joining fields on one line (cc-332-alignment D35).
 fq = mkplan("field-prose", [dict(tid="T1", owner="worker-T1")])
 tm = fq / "tasks" / "T1" / "TASK.md"
+# The header must NOT declare Interrupt, or it is read first and the check is dead —
+# the probe's first run proved exactly that (the unanchored mutant survived it).
+tm.write_text(tm.read_text().replace(" · **Interrupt:** no", "", 1))
+assert "**Interrupt:**" not in tm.read_text()
 tm.write_text(tm.read_text().replace("## What you own",
     "## Steps\n1. Never set **Interrupt:** yes on this task, and it has no **Branch:** feature/x either.\n\n"
     "## What you own", 1))
