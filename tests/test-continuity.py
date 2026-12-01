@@ -1216,11 +1216,19 @@ print("\n=== D18 \u00b7 the tick re-judges what it drained ===")
 # plan STUCK with the work sitting there done. Only a person typing `verify`
 # could clear it, which is the part that makes it a defect and not a cost.
 
-def judged_plan(name, claim_for, tids=("T1", "T2")):
+def judged_plan(name, claim_for, tids=("T1", "T2"), parked=False):
     """Tasks in an IDENTICAL state - work done, fresh receipt, refuting verdict
     on disk. The only difference between them is which one has a spool pointer
-    for the tick to drain, which is exactly the scope the fix claims to respect."""
-    q = mkplan(name, [dict(tid=t, owner="worker-%s" % t) for t in tids])
+    for the tick to drain, which is exactly the scope the fix claims to respect.
+
+    `parked` adds a ready task a PERSON owns, so the plan is not stuck: the
+    tick re-judges an unclaimed refutation only when it is about to give up
+    (T10), and the scope control below has to be asserted where it is not.
+    `claim_for=None` drains nothing at all."""
+    specs = [dict(tid=t, owner="worker-%s" % t) for t in tids]
+    if parked:
+        specs.append(dict(tid="T9", owner="human"))
+    q = mkplan(name, specs)
     (q / ".smokin" / "spool" / "inbox").mkdir(parents=True, exist_ok=True)
     for tid in tids:
         (q / "tasks" / tid / "OUT.md").write_text("the work landed\n")
@@ -1231,8 +1239,9 @@ def judged_plan(name, claim_for, tids=("T1", "T2")):
         (q / "tasks" / tid / "VERDICT.json").write_text(json.dumps({
             "pass": False, "exit": 1, "cmd": "test -s tasks/%s/OUT.md" % tid,
             "at": "2026-01-01T00:00:00Z", "why": None, "stdout": "", "stderr": ""}) + "\n")
-    (q / ".smokin" / "spool" / "inbox" / "0001.json").write_text(json.dumps(
-        {"task": claim_for, "seq": "rTEST:%s:1" % claim_for, "run": "rTEST"}))
+    if claim_for:
+        (q / ".smokin" / "spool" / "inbox" / "0001.json").write_text(json.dumps(
+            {"task": claim_for, "seq": "rTEST:%s:1" % claim_for, "run": "rTEST"}))
     return q
 
 
@@ -1240,7 +1249,7 @@ def verdict_pass(q, tid):
     return json.loads((q / "tasks" / tid / "VERDICT.json").read_text()).get("pass")
 
 
-q = judged_plan("stale-verdict", "T1")
+q = judged_plan("stale-verdict", "T1", parked=True)
 chk("the planted verdict refutes work that is really done", verdict_pass(q, "T1"), False)
 chk("...and a stale refutation beside a claim reads as refuted",
     S.Plan(q).state("T1"), "refuted")
@@ -1248,12 +1257,13 @@ chk("...so the done-command itself would pass right now",
     subprocess.run("test -s tasks/T1/OUT.md", shell=True, cwd=str(q)).returncode, 0)
 r = run_cli(["tick"], q)
 chk("a stale verdict is re-judged", verdict_pass(q, "T1"), True)
-chk("...and the tick did not halt", r.returncode in (0, 3), True)
+chk("...and the tick did not halt", r.returncode in (0, 3, 5), True)
 
 # THE CONTROL, and it is the sharp kind: T2 is identical to T1 in every respect
 # except that nothing claimed it this tick. Its verdict would flip too if the fix
 # re-judged everything it could see, so "not re-judged" is a real assertion here
-# and not the absence of one.
+# and not the absence of one. A person's ready task (T9) keeps the plan from
+# being stuck — on a stuck plan T2 IS re-judged, on purpose; see D18b.
 chk("a task with no new claim is not re-judged", verdict_pass(q, "T2"), False)
 chk("...and exactly one re-judgement was recorded",
     [e.get("task") for e in ledger_events(q, "verdict")], ["T1"])
@@ -1269,6 +1279,37 @@ r1 = run_cli(["tick"], q1)
 hasnt("...and after one tick the plan is not reported STUCK", r1.stdout, "the plan is STUCK")
 chk("...the tick exits complete, with no person in the loop", r1.returncode, 0)
 chk("...and the task is verified", S.Plan(q1).state("T1"), "verified")
+
+print("\n=== D18b \u00b7 a refutation written AFTER the last claim is not final either ===")
+# THE DEFECT (QA 2026-09-22 T8, defect 4, row 32). D18 closed the order where the
+# refutation comes first. The shipped Stop hook produces the other order: the plan
+# completes, `verify-on-stop.sh` runs `verify` over the whole plan while an
+# artefact is briefly absent, one refuting verdict lands after every claim was
+# drained - and `tick` and `run` said STUCK for ever. Nothing is left in the spool
+# for D18's re-judge to see. So before the tick calls a plan stuck, it re-judges
+# each refuted verdict once.
+q2 = judged_plan("late-refutation", None, tids=("T1",))
+chk("work done, a refutation on disk, NOTHING in the spool: it reads refuted",
+    S.Plan(q2).state("T1"), "refuted")
+r2 = run_cli(["tick"], q2)
+hasnt("...and the tick does not report the plan STUCK", r2.stdout, "the plan is STUCK")
+chk("...it exits complete", r2.returncode, 0)
+chk("...the verdict was re-taken and passes", verdict_pass(q2, "T1"), True)
+has("...and the tick says why it looked again", r2.stdout, "re-judged")
+
+# THE CONTROL: a refutation that is TRUE survives the re-judge. Same fixture, but
+# the artefact really is gone, so the done-command fails again. The plan is stuck
+# exactly as before - this fix re-asks one question, it does not wave anything
+# through - and now TASK.md stops saying DONE.
+q3 = judged_plan("real-refutation", None, tids=("T1",))
+(q3 / "tasks" / "T1" / "OUT.md").unlink()
+r3 = run_cli(["tick"], q3)
+chk("a refutation that is real: still STUCK, rc 3", r3.returncode, 3)
+chk("...the verdict still refutes", verdict_pass(q3, "T1"), False)
+chk("...it was re-judged exactly once",
+    [e.get("task") for e in ledger_events(q3, "verdict")], ["T1"])
+has("...and the task's status now says so",
+    (q3 / "tasks" / "T1" / "TASK.md").read_text(), "**Status:** BLOCKED")
 
 print()
 if fails:

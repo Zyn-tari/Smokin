@@ -458,11 +458,28 @@ class Plan:
         self.root = root
         self.priv = root / ".smokin"
         self.tasks = {}
+        # A TASK THIS PROCESS MAY NOT READ IS A FACT ABOUT THE PLAN, NOT A CRASH.
+        # One TASK.md at mode 000, or one task folder at 0700 owned by somebody
+        # else, made `status`, `invariants` and `memory` traceback and exit 1 —
+        # the code the update policy reserves for "work is in flight" (QA
+        # 2026-09-22 T8, defect 2). D17's whole motive was inspecting a plan you
+        # do not own, and a folder you may not enter is ordinary there. Such a
+        # task is left out of `tasks` and named here; every command that answers
+        # says so, and none of them calls the plan complete while it is.
+        self.unreadable = {}
+        # VERDICTS TAKEN BUT NOT RECORDED, kept across a re-read. On a plan it
+        # cannot write, `verify` used to tally by reading back the VERDICT.json
+        # files it had just failed to write, and printed `0 of 1 verified`
+        # under the `PASS` it had printed one line earlier (T8, defect 3).
+        self.unrecorded = getattr(self, "unrecorded", {})
         td = root / "tasks"
         if td.is_dir():
             for d in sorted(td.iterdir()):
-                if d.is_dir() and (d / "TASK.md").is_file():
-                    self.tasks[d.name] = Task(d)
+                try:
+                    if d.is_dir() and (d / "TASK.md").is_file():
+                        self.tasks[d.name] = Task(d)
+                except OSError as e:
+                    self.unreadable[d.name] = e.strerror or type(e).__name__
             # THE PLAN-LEVEL DECLARATION, applied after the tasks exist because
             # it cannot be seen from inside one of them. It only ever WIDENS:
             # a task that already reads as human-owned stays so if PLAN.md says
@@ -482,7 +499,10 @@ class Plan:
             # Read-only commands only; main() refuses to tick or dispatch one of
             # these. Running a fleet out of a directory with no plan is the
             # ceremony-free path to exactly the mess the plan directory prevents.
-            self.tasks[root.name] = Task(root)
+            try:
+                self.tasks[root.name] = Task(root)
+            except OSError as e:
+                self.unreadable[root.name] = e.strerror or type(e).__name__
         self.single = not td.is_dir() and bool(self.tasks)
         # The judgement layer, read once per construction. `standing` is the
         # ruling that currently holds for each (class, task); the ledger keeps
@@ -633,6 +653,8 @@ class Plan:
         return r
 
     def verdict(self, tid):
+        if tid in self.unrecorded:
+            return self.unrecorded[tid]
         p = self.task_dir(tid) / "VERDICT.json"
         try:
             return json.loads(p.read_text())
@@ -2437,6 +2459,8 @@ def take_verdict(plan: Plan, tid: str, write_status: bool = True,
     # simply nowhere to put it. verify() says so once, up front.
     if not plan.readonly:
         (t.dir / "VERDICT.json").write_text(json.dumps(v, indent=1) + "\n")
+    else:
+        plan.unrecorded[tid] = v
     # `verify` passes write_status=False. At n=1 the human wrote TASK.md and
     # probably has it open; silent edits to someone's own prose are hostile, and
     # the rendered picture does not need it — Plan.state() reads the verdict
@@ -2600,6 +2624,15 @@ def invariant_pass(plan: Plan, dry=False, recapture=False):
     run_id = plan.run_id()
     base = None if recapture else I.read_baseline(plan.priv)
     if base is None or base.get("run") != run_id:
+        # A BASELINE IS A RECORD, and a plan this process cannot write has
+        # nowhere to keep one. `verify` on such a plan reached I.capture and
+        # died with the same PermissionError traceback D17 removed everywhere
+        # else (found while closing T8's defect 1, T10). It says what it could
+        # not do instead; the next writer of this plan takes the baseline.
+        if plan.readonly:
+            return [{"name": inv["name"], "ok": True,
+                     "actual": "(no baseline — this plan cannot be written, so none was taken)"}
+                    for inv in iset.invariants], None
         rec, err = I.capture(plan.root, plan.priv, iset, run_id)
         if err:
             return [], err
@@ -2627,7 +2660,8 @@ def print_invariants(rows):
         mark = "ok  " if r.get("ok") else "BROKE"
         print(f"  invariant {mark} {r['name']}"
               + (f"  {r['actual']}" if r.get("actual") in
-                 ("(reference reading)", "(dry-run)") else ""))
+                 ("(reference reading)", "(dry-run)",
+                  "(no baseline — this plan cannot be written, so none was taken)") else ""))
 
 
 # ── verify — the tick with the fleet removed ────────────────────────────────
@@ -2755,13 +2789,20 @@ def verify(plan: Plan, only=None):
               f"that is what `smokin tick` is for.")
 
     ver = st["counts"]["verified"]
-    print(f"\n{ver} of {st['total']} verified · see PROGRESS.md")
+    total = st["total"] + len(plan.unreadable)
+    if recording:
+        print(f"\n{ver} of {total} verified · see PROGRESS.md")
+    else:
+        # COUNTED FROM THE VERDICTS JUST TAKEN, and no pointer at a file that
+        # was never written. The Stop hook repeats this line verbatim.
+        print(f"\n{ver} of {total} verified · not recorded — {plan.root} cannot be "
+              f"written, so there is no PROGRESS.md behind this count")
     if independence_broken:
         print(f"{len(independence_broken)} adversarial task(s) ran in an inherited "
               f"context: {', '.join(independence_broken)}. The gates may all pass and "
               f"the adversarial pass still be worth nothing.")
         return 1
-    return 0 if plan.tasks and ver == st["total"] else 1
+    return 0 if plan.tasks and ver == st["total"] and not plan.unreadable else 1
 
 
 # ── the tick ────────────────────────────────────────────────────────────────
@@ -2938,6 +2979,41 @@ def tick(plan: Plan, dry=False, close_panes=False):
         if tid in plan.tasks:
             verdicts[tid] = take_verdict(plan, tid)
 
+    # AND A REFUTATION WRITTEN AFTER THE LAST CLAIM IS NOT FINAL EITHER. The
+    # block above closes the order where the refutation comes first. The other
+    # order is the one the shipped Stop hook produces most: the plan finishes,
+    # `verify-on-stop.sh` runs `verify` over the whole plan while an artefact is
+    # briefly absent, one refuting verdict lands after every claim was drained —
+    # and `tick` and `run` said STUCK for ever, with TASK.md still reading DONE,
+    # until a person typed `verify` (QA 2026-09-22 T8, defect 4, row 32).
+    #
+    # So before the tick can call the plan stuck, it looks once more at the one
+    # thing that could be wrong about that: each refuted verdict nothing re-took
+    # this tick is re-judged. ONLY THEN — nothing in flight, nothing ready, no
+    # open question — so a plan that can still move pays nothing, and the
+    # scope D18 respects (re-judge what was claimed) still holds on every tick
+    # that is not about to give up. A refutation that is real survives the
+    # re-run and the plan is stuck exactly as before, now with the task marked
+    # BLOCKED so the status line stops saying DONE.
+    if not dry:
+        plan.__init__(plan.root, plan.readonly)
+        states = {tid: plan.state(tid) for tid in plan.tasks}
+        quiet = (not any(s in ("running", "claimed", "judging") for s in states.values())
+                 and not plan.frontier()
+                 and not any(t.question and states[tid] != "verified"
+                             for tid, t in plan.tasks.items()))
+        stale = [tid for tid, s in sorted(states.items())
+                 if s == "refuted" and tid not in verdicts]
+        if quiet and stale:
+            # NOT REMEMBERED. Memory holds what a tick observed on a claim; a
+            # re-judge re-asks a question already answered, and recording its
+            # answer wrote the same refuted gate into the store twice (caught
+            # by test-memory's "exactly one entry", T10's first suite run).
+            for tid in stale:
+                verdicts[tid] = take_verdict(plan, tid, remember=False)
+                print(f"  verdict  {tid}  {'PASS' if verdicts[tid]['pass'] else 'REFUTED'}"
+                      f"  (re-judged: nothing else could move)")
+
     plan.__init__(plan.root, plan.readonly)                     # re-read: statuses changed
 
     rulings, why = judge_pass(plan, rts, dry=dry)
@@ -3111,7 +3187,8 @@ def tick(plan: Plan, dry=False, close_panes=False):
         print(f"  asked    {tid}  waiting on an answer — tasks/{tid}/QUESTIONS.md")
 
     inflight = st["counts"]["running"] + st["counts"]["claimed"] + st["counts"]["judging"]
-    complete = st["counts"]["verified"] == len(plan.tasks) and plan.tasks
+    complete = (st["counts"]["verified"] == len(plan.tasks) and plan.tasks
+                and not plan.unreadable)
     # EVERY TASK VERIFIED IS NOT THE SAME AS DONE while a declared branch has
     # nobody downstream to merge it. Every contract says "Do NOT merge", so in
     # that state all of the work is still on branches — and "complete" is what
@@ -3741,12 +3818,49 @@ def doctor_fix(plan: Plan, report: dict):
 def _runs_present(plan: Plan):
     """Every run id this plan holds a trace of, and which tasks belong to each.
 
-    A task belongs to a run if its dispatch record or its receipt says so —
-    both carry `run`, and the spool pointer carries it inside `seq`
-    ("<run>:<task>:<attempt>"). Nothing here raises: a dispatch record or
-    receipt that will not parse is simply not evidence of a run.
+    Five traces name a run, and `reset` reads all five — the scoper and the
+    deleter used to disagree (QA 2026-09-22 T8, defects 5 and 6):
+
+      a dispatch record   `.smokin/dispatch/<task>.json`, field `run`  → that task
+      a receipt           `tasks/<id>/RECEIPT.json`, field `run`       → that task
+      a spool pointer     inbox/, done/ or tmp/, `seq` = "<run>:<task>:<attempt>"
+                                                                       → that task
+      the run cursor      `.smokin/run.json` — the current run, even one
+                          that has dispatched nothing yet              → no task
+      the halt            `.smokin/HALT.json`, field `run`             → no task
+
+    A run known only by the last two owns no task: resetting it clears its
+    cursor, baseline and halt and touches no task. Before this, a `tick` that
+    dispatched nothing — or a tier-1 halt — named a run `reset --run` then
+    said did not exist, and the only way out was `--all`.
+
+    Nothing here raises: a record that will not parse is simply not evidence.
     """
     runs = {}
+    for name in ("run.json", "HALT.json"):
+        try:
+            rec = json.loads((plan.priv / name).read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(rec, dict) and isinstance(rec.get("run"), str) and rec["run"]:
+            runs.setdefault(rec["run"], set())
+    for sub in ("spool/inbox", "spool/done", "spool/tmp"):
+        sd = plan.priv / sub
+        try:
+            files = sorted(sd.glob("*")) if sd.is_dir() else []
+        except OSError:
+            files = []
+        for f in files:
+            try:
+                ptr = json.loads(f.read_text())
+            except (OSError, ValueError):
+                continue
+            if not isinstance(ptr, dict):
+                continue
+            rid = _seq_run(ptr.get("seq"))
+            if rid:
+                tid = ptr.get("task") or str(ptr.get("seq")).split(":")[1]
+                runs.setdefault(rid, set()).add(str(tid))
     d = plan.priv / "dispatch"
     for f in (sorted(d.glob("*.json")) if d.is_dir() else []):
         try:
@@ -3787,8 +3901,17 @@ def reset(plan: Plan, run, all_runs: bool = False):
     What is KEPT is unchanged and deliberate — see the comments below on
     rulings and on `memory.jsonl`. This scopes what is DELETED, nothing else.
     """
+    # BOTH FLAGS IS A CONTRADICTION, NOT A WHOLE-PLAN RESET. `--all` used to win
+    # and the explicit scope was dropped without a word (T8, defect 8). When an
+    # operator names a run and also says "everything", the destructive reading
+    # must not be the one that wins quietly.
+    if all_runs and run:
+        print(f"smokin: reset was given both --all and --run {run} — they disagree "
+              f"about what to delete. Nothing was changed; pass one.", file=sys.stderr)
+        return 2
     runs = _runs_present(plan)
     known = ", ".join(sorted(runs)) or "(none — nothing has been dispatched here)"
+    shared = {}
     if all_runs:
         scope, wanted = set(plan.tasks), None
     else:
@@ -3804,13 +3927,28 @@ def reset(plan: Plan, run, all_runs: bool = False):
             print(f"  runs in this plan: {known}", file=sys.stderr)
             return 2
         scope = set(runs[wanted])
+        # A TASK ANOTHER RUN ALSO HAS WORK IN IS NOT THIS RUN'S TO RESET. Scope
+        # was a union over traces with no notion of a task having moved on: with
+        # T1's receipt from rOLD and its dispatch record from the in-flight
+        # rNEW, `reset --run rOLD` deleted rNEW's FINDINGS.md and emit lock and
+        # set the task NOT STARTED under a live worker (T8, defect 7). Such a
+        # task is kept whole and named; resetting the other run, or `--all`,
+        # is how to clear it.
+        for tid in sorted(scope):
+            others = sorted(r for r, ts in runs.items() if r != wanted and tid in ts)
+            if others:
+                shared[tid] = others
+        scope -= set(shared)
 
-    current = None
-    try:
-        current = json.loads((plan.priv / "run.json").read_text()).get("run")
-    except (OSError, ValueError, AttributeError):
-        pass
-    covers_current = all_runs or (current is not None and str(current) == wanted)
+    def run_in(name):
+        try:
+            rec = json.loads((plan.priv / name).read_text())
+            return str(rec.get("run")) if isinstance(rec, dict) and rec.get("run") else None
+        except (OSError, ValueError):
+            return None
+    current, halted_run = run_in("run.json"), run_in("HALT.json")
+    covers_current = all_runs or (current is not None and current == wanted)
+    covers_halt = covers_current or (halted_run is not None and halted_run == wanted)
 
     n = 0
     d = plan.priv / "dispatch"
@@ -3887,12 +4025,16 @@ def reset(plan: Plan, run, all_runs: bool = False):
     if covers_current:
         if I.baseline_path(plan.priv).exists():
             I.baseline_path(plan.priv).unlink(); n += 1
-        (plan.priv / "HALT.json").unlink(missing_ok=True)
         (plan.priv / "run.json").unlink(missing_ok=True)
+    if covers_halt:
+        (plan.priv / "HALT.json").unlink(missing_ok=True)
     where = ("all tasks" if all_runs
              else f"{len(scope)} task(s) of run {wanted}: {', '.join(sorted(scope)) or '—'}")
     print(f"reset: removed {n} artefact(s), retired {retired} ruling(s); "
           f"{where} back to NOT STARTED")
+    for tid, others in shared.items():
+        print(f"  kept {tid}: run {', '.join(others)} also has work there, and this reset "
+              f"does not delete another run's work. Reset that run too, or use --all.")
     return 0
 
 
@@ -4187,6 +4329,19 @@ def main():
     # here rather than in a later adversary's report.
     produces = a.cmd == "invariants" and a.recapture
     plan = Plan(root, readonly=(a.cmd in WRITES_NOTHING and not produces))
+    for tid, why in sorted(plan.unreadable.items()):
+        print(f"smokin: task {tid} cannot be read ({why}) — it is left out of this "
+              f"answer, and the plan is not called complete while it is", file=sys.stderr)
+    # A RECAPTURE IS A RECORD, AND THERE IS NOWHERE TO PUT IT. Carved out of the
+    # read-only marking on purpose (above), so on a plan it could not write it
+    # reached run_id() and died with a PermissionError traceback — D17's exact
+    # defect, re-opened by D17's own fix (QA 2026-09-22 T8, defect 1). A
+    # refusal, in a sentence, with the code for "not what this command does".
+    if produces and not plan.can_write():
+        print(f"smokin: {root} cannot be written — `invariants --recapture` takes a new "
+              f"baseline and records it, and there is nowhere to record it. Nothing was "
+              f"captured.", file=sys.stderr)
+        return 2
 
     # A lone task can be CHECKED but not RUN. Dispatching out of a directory with
     # no plan around it is how you get a fleet nobody can resume — the thing the
@@ -4225,6 +4380,11 @@ def main():
         # writes whenever it can, and merely prints when it cannot (D17).
         if a.cmd == "present":
             plan.readonly = not plan.can_write()
+            # SAID ONCE, like verify and doctor say it (T8, row 20): a full
+            # render with rc 0 and not a word read as "recorded".
+            if plan.readonly:
+                print(f"smokin: {root} cannot be written — PROGRESS.md is rendered "
+                      f"below, not recorded", file=sys.stderr)
         st = render_status(plan, [], [], [], [], (), halted(plan))
         # RENDERED, NOT READ BACK. `present` used to re-render the file and then
         # read it in again; on a plan it cannot write there is no file to read,
@@ -4237,7 +4397,7 @@ def main():
         c = st["counts"]
         inflight_n = (c.get("running", 0) + c.get("claimed", 0) + c.get("judging", 0))
         rest = ("IN FLIGHT — do not update" if inflight_n else "at rest — safe to update")
-        print(f"{c.get('verified',0)}/{st['total']} verified · "
+        print(f"{c.get('verified',0)}/{st['total'] + len(plan.unreadable)} verified · "
               f"frontier: {', '.join(st['frontier']) or '—'} · {rest}")
         # THE EXIT CODE IS THE ANSWER, and for two years it was not there.
         # CHANGELOG's update policy says "smokin status <plan> — 0 = complete,
@@ -4259,7 +4419,7 @@ def main():
         inflight = (c.get("running", 0) + c.get("claimed", 0) + c.get("judging", 0))
         if inflight:
             return 1
-        if plan.tasks and c.get("verified", 0) == len(plan.tasks):
+        if plan.tasks and c.get("verified", 0) == len(plan.tasks) and not plan.unreadable:
             # SAME RULE AS tick, or the two disagree — which the comment above
             # says they never may. Verified branches nobody merges are a plan at
             # rest waiting on a person, not a complete one.

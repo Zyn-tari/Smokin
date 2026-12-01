@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased — the adversary's eight, answered · 2026-12-01
+
+qa-open-ends T8 held **59 of 69** claims and found eleven defects; eight are Smokin's. D24: fix-only, each with its
+own mutation probe, then a final health round.
+
+- **`verify` on a plan it cannot write tallies what it just took** (defect 3, rows 18–19): it printed `PASS` and
+  then `0 of 1 verified · see PROGRESS.md` and exited 1 whatever the gates said. Now the count is the in-memory
+  verdicts, the exit code follows the gates, and no pointer at a file that was never written.
+- **`invariants --recapture` on such a plan refuses with exit 2** (defect 1) instead of a traceback; **`verify`
+  takes no baseline there** and says so (the same crash, found while closing defect 1).
+- **`present` says once that it could not record** (row 20).
+- **A task that cannot be read is named, not a traceback** (defect 2): `status`, `invariants`, `memory` survive a
+  `TASK.md` or folder at mode 000, and no command calls the plan complete while one exists.
+- **A refutation written after the last claim cannot strand the plan** (defect 4, row 32): before the tick reports
+  STUCK it re-judges each refuted verdict once. A real refutation survives and the task becomes BLOCKED.
+- **`reset` knows every run the plan has a trace of** (defects 5, 6): `run.json`, `HALT.json` and spool pointers
+  name runs too, so the live run can be reset before it dispatches and a run known only by its pointers is
+  cleanable. **A task another run also has work in is kept** (defect 7). **`--all --run` is refused** (defect 8).
+
 ## Unreleased — the worker side, closed · 2026-12-01
 
 The scoped re-check of the release below (cc-332-alignment T17) held **9 of 20**: T14's three regressions now hold,

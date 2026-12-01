@@ -230,7 +230,7 @@ verdict  T3  REFUTED
 | `smokin memory <plan>` | print what each persona observed, and any skill candidate. Read-only |
 | `smokin remember <plan> --agent … --task … --claim … --observation … --command …` | write one entry down. **Refused without the command that produced it**, and refused for a `--task` that names no task in this plan. It is a shape check, not a judgement about the prose — see DESIGN §2h |
 | `smokin resume <plan>` | clear a halt, after a human has read it |
-| `smokin reset --run <id> <plan>` | retire **that run** — its receipts, verdicts, artefacts, statuses and rulings, and nothing another run owns. An id this plan has no trace of changes nothing and exits 2. `--all` retires every run; bare `reset` refuses. Memory entries are kept; the recalls rendered from them are not |
+| `smokin reset --run <id> <plan>` | retire **that run** — its receipts, verdicts, artefacts, statuses and rulings, and nothing another run owns. A run is any id a dispatch record, receipt, spool pointer, `run.json` or `HALT.json` names, so the current run can be reset before it dispatches anything. A task another run also has work in is kept and named. An id this plan has no trace of changes nothing and exits 2. `--all` retires every run; bare `reset`, and `--all` with `--run`, refuse. Memory entries are kept; the recalls rendered from them are not |
 
 ### What `smokin status` returns
 
@@ -241,7 +241,7 @@ meaning, because `run` has ticked and `status` never does.
 
 | | | |
 |---|---|---|
-| `0` | complete | every task verified, and nothing left for a person |
+| `0` | complete | every task verified, and nothing left for a person. Never while a task cannot be read — that task is named on stderr and the plan reads `3` |
 | `1` | **work in flight** | something is running, claimed, or being judged. **The only code that means do not upgrade** |
 | `2` | not a plan | the path has neither a `tasks/` directory nor a `TASK.md` |
 | `3` | at rest, not finished | nothing is running. There may be ready work waiting for the next tick, or the plan may be genuinely stuck — `status` does not tick, so it cannot tell you which. **Read the `frontier:` on the line it just printed:** names there are ready work, `—` is a plan that has run out of moves |

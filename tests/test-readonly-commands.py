@@ -54,16 +54,18 @@ def chk(label, got, want):
         print(f"  \033[31mFAIL\033[0m  {label} — want {want!r}, got {got!r}")
 
 
-def mkplan(name):
-    """A one-task plan with nothing written in it yet — no `.smokin`, no run."""
+def mkplan(name, done="false", tids=("T1",)):
+    """A plan with nothing written in it yet — no `.smokin`, no run."""
     p = LAB / name
     shutil.rmtree(p, ignore_errors=True)
-    (p / "tasks" / "T1").mkdir(parents=True)
-    (p / "tasks" / "T1" / "TASK.md").write_text(
-        "# T1 — x\n\n**Status:** NOT STARTED\n**Owner:** worker-T1\n"
-        "**Blocked by:** — · **Blocks:** —\n\n## Done means\n```\nfalse\n```\n")
+    for tid in tids:
+        (p / "tasks" / tid).mkdir(parents=True)
+        (p / "tasks" / tid / "TASK.md").write_text(
+            f"# {tid} — x\n\n**Status:** NOT STARTED\n**Owner:** worker-{tid}\n"
+            f"**Blocked by:** — · **Blocks:** —\n\n## Done means\n```\n{done}\n```\n")
     (p / "PLAN.md").write_text(
-        "# plan\n\n| ID | Task | Blocked by |\n|---|---|---|\n| T1 | x | — |\n")
+        "# plan\n\n| ID | Task | Blocked by |\n|---|---|---|\n"
+        + "".join(f"| {t} | x | — |\n" for t in tids))
     return p
 
 
@@ -184,6 +186,105 @@ chk("WRITES_NOTHING is the write contract",
 chk("LONE_TASK_OK is the lone-task contract, unchanged",
     sorted(S.LONE_TASK_OK),
     ["doctor", "invariants", "memory", "present", "status", "verify"])
+
+print("\n=== 9 · `invariants --recapture` on a plan it cannot write refuses, in a sentence ===")
+# T8 defect 1: carved out of the read-only marking, so it reached run_id() and
+# died with a PermissionError traceback — D17's defect, re-opened by D17's fix.
+p = mkplan("ro-recapture-refuses")
+(p / "_INVARIANTS.toml").write_text(INV)
+os.chmod(p, 0o555)
+try:
+    rc, out = run("invariants", p, "--recapture")
+finally:
+    os.chmod(p, 0o755)
+chk("`invariants --recapture` on an unwritable plan does not traceback",
+    any(t in out for t in TRACES), False)
+chk("...refuses with exit 2", rc, 2)
+chk("...says why", "cannot be written" in out, True)
+chk("...and leaves nothing behind", leavings(p), ())
+
+print("\n=== 10 · verify on a plan it cannot write tallies what it just took ===")
+# T8 defect 3, rows 18–19: `PASS` and then `0 of 1 verified · see PROGRESS.md`,
+# exit 1 whatever the gates said — the count was read back from VERDICT.json
+# files it had just failed to write.
+p = mkplan("ro-verify-tally", done="true")
+os.chmod(p, 0o555)
+try:
+    rc, out = run("verify", p)
+finally:
+    os.chmod(p, 0o755)
+chk("a passing gate on an unwritable plan: `1 of 1 verified`", "1 of 1 verified" in out, True)
+chk("...exit 0, because the gates passed", rc, 0)
+chk("...and no pointer at a PROGRESS.md that does not exist",
+    "see PROGRESS.md" in out, False)
+# THE CONTROL: the exit code follows the gates, it is not simply 0 now.
+p = mkplan("ro-verify-fails", done="false")
+os.chmod(p, 0o555)
+try:
+    rc, out = run("verify", p)
+finally:
+    os.chmod(p, 0o755)
+chk("a failing gate on an unwritable plan: `0 of 1 verified`, exit 1",
+    ("0 of 1 verified" in out, rc), (True, 1))
+
+# AND WITH INVARIANTS DECLARED. The baseline is a record too: verify on such a
+# plan reached the capture and died with the same traceback (found in T10).
+p = mkplan("ro-verify-invariants", done="true")
+(p / "_INVARIANTS.toml").write_text(INV)
+os.chmod(p, 0o555)
+try:
+    rc, out = run("verify", p)
+finally:
+    os.chmod(p, 0o755)
+chk("verify on an unwritable plan with invariants does not traceback",
+    any(t in out for t in TRACES), False)
+chk("...still answers, exit 0", ("1 of 1 verified" in out, rc), (True, 0))
+chk("...and says no baseline was taken", "no baseline" in out, True)
+
+print("\n=== 11 · present on a plan it cannot write says so, once ===")
+# T8 row 20: rc 0, a full render, and not a word about not having recorded it.
+p = mkplan("ro-present-says")
+os.chmod(p, 0o555)
+try:
+    rc, out = run("present", p)
+finally:
+    os.chmod(p, 0o755)
+chk("`present` on an unwritable plan says it could not record — exactly once",
+    out.count("cannot be written"), 1)
+chk("...and still renders", "T1" in out, True)
+p = mkplan("rw-present-quiet")
+rc, out = run("present", p)
+chk("SILENT CONTROL: on a writable plan it says nothing of the kind",
+    "cannot be written" in out, False)
+
+print("\n=== 12 · a task this process cannot READ is named, not a traceback ===")
+# T8 defect 2: one TASK.md at 000, or one task folder at 000 (another user's
+# 0700), and `status`, `invariants` and `memory` died with exit 1.
+for what in ("TASK.md", "folder"):
+    p = mkplan(f"unreadable-{what}", done="true", tids=("T1", "T2"))
+    rc, out = run("verify", p)                      # T1 and T2 both verified
+    target = p / "tasks" / "T2" / ("TASK.md" if what == "TASK.md" else "")
+    os.chmod(target, 0o000)
+    try:
+        res = {cmd: run(cmd, p) for cmd in ("status", "invariants", "memory")}
+        vrc, vout = run("verify", p)
+        trc, tout = run("tick", p) if what == "TASK.md" else (None, "")
+    finally:
+        os.chmod(target, 0o755 if what == "folder" else 0o644)
+    for cmd, (rc, out) in res.items():
+        chk(f"unreadable {what}: `{cmd}` does not traceback", any(t in out for t in TRACES), False)
+        chk(f"...does not exit 1", rc == 1, False)
+        chk(f"...and names the task it could not read", "task T2 cannot be read" in out, True)
+    chk(f"unreadable {what}: `status` does not call the plan complete (exit 3, not 0)",
+        res["status"][0], 3)
+    chk(f"unreadable {what}: `verify` does not exit 0 over a task it could not gate", vrc == 0, False)
+    if what == "TASK.md":
+        chk("unreadable TASK.md: `tick` does not call the plan complete",
+            (trc == 0, "plan complete" in tout), (False, False))
+p = mkplan("readable-control", done="true", tids=("T1", "T2"))
+run("verify", p)
+rc, out = run("status", p)
+chk("SILENT CONTROL: the same plan, all readable, is complete (exit 0)", rc, 0)
 
 print()
 shutil.rmtree(LAB, ignore_errors=True)

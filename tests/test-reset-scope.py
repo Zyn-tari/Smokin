@@ -180,6 +180,67 @@ chk("resetting the current run clears its cursor",
     (rc, (p / ".smokin" / "run.json").exists()), (0, False))
 chk("...and its halt", (p / ".smokin" / "HALT.json").exists(), False)
 
+print("\n=== 7 · the current run is a run before it dispatches anything ===")
+# T8 defect 5, row 7. A `tick` that dispatches nothing mints `run.json`; a
+# tier-1 halt records the run in `HALT.json`. `reset --run <that id>` said the
+# run did not exist, and the only way out was `--all`.
+p = mkplan("live-no-trace")
+(p / ".smokin" / "run.json").write_text(json.dumps({"run": "rLIVE"}) + "\n")
+(p / ".smokin" / "HALT.json").write_text(json.dumps({"why": "tier 1", "run": "rLIVE"}) + "\n")
+before = (state(p, "T1"), state(p, "T2"))
+rc, out = cli("--run", "rLIVE", str(p))
+chk("`reset --run <the current run>` with no dispatch or receipt succeeds", rc, 0)
+chk("...and clears its halt", (p / ".smokin" / "HALT.json").exists(), False)
+chk("...and its cursor", (p / ".smokin" / "run.json").exists(), False)
+chk("...and touches no task, since it owns none", (state(p, "T1"), state(p, "T2")), before)
+
+p = mkplan("halt-only")
+(p / ".smokin" / "HALT.json").write_text(json.dumps({"why": "tier 1", "run": "rHALT"}) + "\n")
+rc, out = cli("--run", "rHALT", str(p))
+chk("a run named only by the halt is a run too", rc, 0)
+chk("...its halt goes", (p / ".smokin" / "HALT.json").exists(), False)
+chk("...and the current run's cursor (rAAA) stays", (p / ".smokin" / "run.json").exists(), True)
+
+print("\n=== 8 · a run known only by its spool pointers can be named ===")
+# T8 defect 6, row 8. The deleter matched spool pointers by run; the scoper never
+# read spool/ at all, so such a run "did not exist" and could not be cleaned.
+p = mkplan("spool-only")
+(p / ".smokin" / "spool" / "done").mkdir(parents=True)
+ptr = p / ".smokin" / "spool" / "done" / "1-rSPL_T9_1.json"
+ptr.write_text(json.dumps({"seq": "rSPL:T9:1", "task": "T9"}) + "\n")
+before = (state(p, "T1"), state(p, "T2"))
+rc, out = cli("--run", "rSPL", str(p))
+chk("a run whose only trace is a drained pointer is found", rc, 0)
+chk("...and its pointer is removed", ptr.exists(), False)
+chk("...and nothing else moves", (state(p, "T1"), state(p, "T2")), before)
+
+print("\n=== 9 · a scoped reset never deletes another run's live work ===")
+# T8 defect 7. T1 carries rAAA's receipt and the in-flight rNEW's dispatch record.
+# `reset --run rAAA` deleted rNEW's FINDINGS.md and emit lock and set T1 NOT
+# STARTED under a live worker.
+p = mkplan("two-runs-one-task")
+(p / ".smokin" / "dispatch" / "T1.json").write_text(json.dumps(
+    {"task": "T1", "seq": "rNEW:T1:1", "run": "rNEW", "attempt": 1}) + "\n")
+(p / "tasks" / "T1" / ".smokin").mkdir()
+lock = p / "tasks" / "T1" / ".smokin" / "emit.lock"
+lock.write_text("")
+rc, out = cli("--run", "rAAA", str(p))
+chk("resetting the old run succeeds", rc, 0)
+chk("...and leaves the new run's FINDINGS.md", (p / "tasks" / "T1" / "FINDINGS.md").exists(), True)
+chk("...and its emit lock", lock.exists(), True)
+chk("...and its dispatch record", (p / ".smokin" / "dispatch" / "T1.json").exists(), True)
+chk("...and does not set the task back", status_of(p, "T1"), "DONE")
+chk("...and says which task it kept, and why", "kept T1" in out and "rNEW" in out, True)
+
+print("\n=== 10 · `--all` with `--run` is refused, not read as everything ===")
+# T8 defect 8. `--all` won and the explicit scope was dropped without a word.
+p = mkplan("all-and-run")
+before = (state(p, "T1"), state(p, "T2"), status_of(p, "T1"), status_of(p, "T2"))
+rc, out = cli("--all", "--run", "rAAA", str(p))
+chk("`reset --all --run <id>` is refused", rc, 2)
+chk("...and changes nothing",
+    (state(p, "T1"), state(p, "T2"), status_of(p, "T1"), status_of(p, "T2")), before)
+
 print()
 shutil.rmtree(LAB, ignore_errors=True)
 if fails:

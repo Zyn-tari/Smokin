@@ -393,6 +393,20 @@ environment record. Making them write-free would not make them honest, it would 
 they owe instead is never to crash: on a plan they cannot write they re-run, re-render and re-probe
 exactly as usual, print the answer, record nothing, and say once that they could not.
 
+The answer is the one just taken, not a re-read of files that were never written. `verify` on an
+unwritable plan used to print `PASS` and then `0 of 1 verified · see PROGRESS.md`, exit 1 whatever
+the gates said, and the Stop hook repeated the false count; `present` said nothing at all. Now
+`verify` counts the verdicts it holds in memory and its exit code follows the gates, and `present`
+says it could not record. `invariants --recapture` — the one mode of a question that produces a
+record — refuses with exit 2 on such a plan, and `verify` takes no baseline there and says so.
+(QA 2026-09-22 T8, defects 1 and 3, row 20; qa-open-ends T10.)
+
+**A task this process cannot read is named, not a traceback.** One `TASK.md` at mode 000, or a task
+folder at 0700 owned by someone else, made `status`, `invariants` and `memory` die with exit 1. Such
+a task is left out of the plan's tasks and named on stderr by every command, and **no command calls
+the plan complete while one exists** — `status` returns 3, not 0, because the work it cannot see is
+work it cannot vouch for. (T8, defect 2.)
+
 `status` losing its writes is a behaviour change on purpose. It used to refresh `PROGRESS.md` and
 `STATUS.json` as a side effect of being asked; `present` and `tick` re-render, and asking is not
 one of them.
@@ -1334,6 +1348,14 @@ practice.** That is the honest state and it is stated here rather than in a foot
   STUCK with the work done, and only a person typing `verify` could clear it. The scope is the
   claim, not the plan: a task nobody claimed or reaped this tick is not re-run, so the cost is one
   done-command per claim. (QA sweep 2026-09-22, D18.)
+- **And a refutation written after the last claim is not final either.** The Stop hook produces
+  that order most: the plan completes, `verify` runs while an artefact is briefly absent, and a
+  refuting verdict lands with nothing left in the spool to re-judge — `tick` and `run` said STUCK
+  for ever. So **before the tick calls a plan stuck** — nothing in flight, nothing ready, no open
+  question — it re-judges each refuted verdict it did not take this tick, once. A plan that can
+  still move pays nothing, and D18's scope holds on every tick that is not about to give up. A
+  refutation that is real survives the re-run, the plan is stuck as before, and the task's status
+  becomes BLOCKED so it stops reading DONE. (T8, defect 4, row 32; qa-open-ends T10.)
 - The tick writes verified task ids into `.awareness/verified`, which is the file
   `awareness.sh.template` already reads to render `done — verified` distinctly from
   `done — claimed, ungated`.
@@ -1568,7 +1590,7 @@ Stated as failures, not as risks, because a risk register is a way of not saying
 | 11 | **A receipt can outlive its truth.** `RECEIPT.json` survives a `git checkout` that reverts the work | medium | Hash mismatch → `stale` → treated as absent (§3g) |
 | 12 | **The pane ceiling will be raised.** It is one number in one file, the failure is social, it arrives at week three, and it looks like success until the review queue *is* the project | high, unfixable by tooling | Marked provisional; phase 8 obliges measuring it |
 | 13 | **Concurrent plans share one machine and one global config per vendor.** `~/.codewhale/config.toml` (credentials), `~/.codex/config.toml`, a fixed port 7891 | medium | `flock` on the credential file; declared in the runtimes row; two plans on one box is a stated limitation |
-| 14 | **Re-running a plan inherits the last run's receipts.** A stale cursor skips receipts that look consumed | medium | Every receipt, pointer and dispatch record carries `run`. `smokin reset --run <id>` is the ceremony, and it is scoped to that run — for two years it was not, and wiped the whole plan for any id, including one that had never existed (QA sweep 2026-09-22, D16); a receipt from a previous run is refused, not believed |
+| 14 | **Re-running a plan inherits the last run's receipts.** A stale cursor skips receipts that look consumed | medium | Every receipt, pointer and dispatch record carries `run`. `smokin reset --run <id>` is the ceremony, and it is scoped to that run — for two years it was not, and wiped the whole plan for any id, including one that had never existed (QA sweep 2026-09-22, D16); a receipt from a previous run is refused, not believed. A run is known by any of five traces — dispatch record, receipt, spool pointer, `run.json`, `HALT.json` — the same ones the deleter reads; a task another run also has work in is kept and named, never reset under it; `--all` with `--run` is refused (T8, defects 5–8) |
 
 ---
 
