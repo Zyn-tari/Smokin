@@ -84,6 +84,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -372,7 +373,13 @@ class Task:
         # READ FROM THE HEADER ONLY (T14): an unanchored match anywhere in the
         # file let a prose line set the grant. `header_worktree` says why when
         # there is none — including a header that declares two.
-        self.worktree, self.worktree_why = header_worktree(t)
+        # RAW, not with universal newlines (T18, E4): `read_text` turns a lone CR
+        # into a line break, so "x\r**Worktree:** repo" in prose became a field line.
+        try:
+            raw = self.path.read_bytes().decode("utf-8", "replace")
+        except OSError:
+            raw = t
+        self.worktree, self.worktree_why = header_worktree(raw)
         # Set from this file alone. `Plan` widens it afterwards when PLAN.md
         # declares human workers — a plan-level declaration cannot be seen from
         # inside one task, and guessing at job titles is what Grillin already
@@ -1519,11 +1526,8 @@ def worktree_path(plan: "Plan", t: "Task"):
     if any(c.isspace() or c == "`" for c in raw):
         return None, (f"**Worktree:** {raw[:80]!r} is not a bare path — a path and nothing "
                       f"else on the line, no spaces")
-    try:
-        p = Path(os.path.expanduser(raw))
-        return (p if p.is_absolute() else plan.root / p), None
-    except Exception as e:               # RuntimeError from HOME='~' (T15)
-        return None, f"**Worktree:** {raw[:80]!r} is not a usable path ({type(e).__name__})"
+    p = Path(os.path.expanduser(raw))
+    return (p if p.is_absolute() else plan.root / p), None
 
 
 def _git_root_itself(d: Path):
@@ -1540,6 +1544,12 @@ def _git_root_itself(d: Path):
     one. Anything else — including git missing or refusing an unsafe directory —
     grants nothing, which is the loud direction.
     """
+    # A `.git` OF ITS OWN, NOT A LINK (T18, row T2): a folder with no `.git` that a
+    # parent's `core.worktree` names, and a `.git` symlinked to the main checkout's,
+    # were both git-accepted tops — and neither is a checkout the task was given.
+    g = d / ".git"
+    if not os.path.lexists(g) or g.is_symlink():
+        return False, "it holds no .git of its own (or its .git is a symlink)"
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     try:
         r = subprocess.run(["git", "-C", str(d), "rev-parse", "--show-toplevel"],
@@ -1547,11 +1557,14 @@ def _git_root_itself(d: Path):
                            stdin=subprocess.DEVNULL)
     except (OSError, ValueError, subprocess.SubprocessError) as e:
         return False, f"git could not be asked ({type(e).__name__})"
-    if r.returncode != 0 or not r.stdout.strip():
+    # EXACTLY, only git's final newline removed (T18): `strip()` turned a
+    # `core.worktree` of "<path> " (a trailing space) into <path>, and granted it.
+    out = r.stdout[:-1] if r.stdout.endswith("\n") else r.stdout
+    if r.returncode != 0 or not out:
         msg = (r.stderr.strip().splitlines() or ["no answer"])[0][:160]
         return False, f"git says: {msg}"
     try:
-        top = Path(os.path.realpath(r.stdout.strip()))
+        top = Path(os.path.realpath(out))
     except (OSError, ValueError):
         return False, "git named an unusable top level"
     if top != d:
@@ -1635,6 +1648,8 @@ def _shell_syntax(s: str):
     start of a word. Not a shell — just enough to know when this file would be
     guessing at what one does.
     """
+    if "\r" in s:
+        return "\r"                     # bash passes a lone CR inside a word (T17)
     q, i, word_start = None, 0, True
     while i < len(s):
         c = s[i]
@@ -1649,6 +1664,8 @@ def _shell_syntax(s: str):
             elif c in "$`":
                 return c
         elif c == "\\":
+            if s[i + 1:i + 2] == "\n":
+                return "\\\n"          # a line continuation: the shell joins the lines (T17)
             i += 1
             word_start = False
         elif c in "'\"":
@@ -1717,6 +1734,16 @@ def permission_mode(row: dict, command):
             toks = shlex.split(command or "")
         except ValueError:
             return {"mode": None, "source": "unresolved: the pane command does not tokenise"}
+        # A COMMAND RUN BY ANOTHER INTERPRETER (T18, the re-check's F2): `bash -c
+        # '…'`, `eval`, `env -S` hand a STRING on to be parsed again, and the
+        # record said "none passed" while the CLI got plan or bypassPermissions.
+        head0 = os.path.basename(toks[0]) if toks else ""
+        if (head0 == "eval"
+                or (head0 in ("bash", "sh", "zsh", "dash", "ksh")
+                    and any(re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", x) for x in toks[1:3]))
+                or (head0 == "env" and any(x == "-S" or x.startswith("--split-string") for x in toks))):
+            return {"mode": None,
+                    "source": f"unresolved: the pane command hands a string to {head0} to parse again"}
     overrides = (row or {}).get("permission_overrides") or {}
     takes = set((row or {}).get("value_flags") or ())
     optional = set((row or {}).get("optional_value_flags") or ())
@@ -1743,6 +1770,8 @@ def permission_mode(row: dict, command):
                 inherited = toks[i + 1]
             i += 2
             continue
+        elif fallback and tok.startswith(fallback + "="):
+            inherited = tok[len(fallback) + 1:]   # the `=` form too (T17: recorded none, CLI plan)
         elif tok in takes:
             i += 2
             continue
@@ -1912,7 +1941,12 @@ def place_calibration(plan: "Plan", t: "Task"):
         if dst.exists() and not dst.is_file():
             return {"placed": False, "path": str(dst),
                     "why": "CLAUDE.md there is not a regular file — not touched"}
-        if dst.exists() and CALIB_MARK not in dst.read_text(errors="replace")[:512]:
+        # A BOUNDED READ (T18, R3): the whole file was read to look at 512
+        # characters, and a sparse 1 TiB CLAUDE.md raised MemoryError out of launch.
+        if dst.exists():
+            with open(dst, "rb") as fh:
+                head = fh.read(2048).decode("utf-8", "replace")
+        if dst.exists() and CALIB_MARK not in head[:512]:
             return {"placed": False, "path": str(dst),
                     "why": "a CLAUDE.md this tool did not write is already there — "
                            "left alone; it may be the project's own"}
@@ -2052,6 +2086,7 @@ def unintegrated_branches(plan: "Plan"):
 
 
 WORKTREE_CLAIM = ".smokin-worktree-claim.json"
+CLAIM_MAX = 64 * 1024                    # a claim is a few hundred bytes; anything larger is not one
 
 
 def worktree_holder(wt: str):
@@ -2078,15 +2113,31 @@ def worktree_holder(wt: str):
     the single source of truth for that, and it says `claimed` — not finished —
     while a partial receipt sits beside a live worker.
     """
+    # A FILE A WORKER CAN WRITE (T18, the re-check's F1/E2): it sits in the
+    # worktree. Read without following a link, without blocking on a FIFO, at most
+    # CLAIM_MAX bytes, and every field type-checked; ANY failure is "no holder".
+    # T17 ended or hung the tick with `{"plan": 1}`, 200,000 `[`, a 3 MB path, a
+    # sparse 1 TiB file and a FIFO — one bad file, every task's tick.
     try:
-        rec = json.loads((Path(wt) / WORKTREE_CLAIM).read_text())
-    except (OSError, ValueError):
+        fd = os.open(str(Path(wt) / WORKTREE_CLAIM),
+                     os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0))
+        try:
+            data = os.read(fd, CLAIM_MAX + 1)   # a FIFO reads empty (O_NONBLOCK), a directory raises
+        finally:
+            os.close(fd)
+        if len(data) > CLAIM_MAX:
+            return None
+        rec = json.loads(data.decode("utf-8", "replace"))
+        if not isinstance(rec, dict):
+            return None
+        plan_s, td_s, task_s = rec.get("plan"), rec.get("task_dir"), rec.get("task")
+        if not (isinstance(plan_s, str) and isinstance(td_s, str) and isinstance(task_s, str)):
+            return None
+        root = Path(plan_s)
+        if not Path(td_s).is_dir() or not root.is_dir():
+            return None                  # the plan it belonged to is gone
+    except Exception:
         return None
-    if not isinstance(rec, dict):
-        return None                      # T15: a claim holding `[]` raised AttributeError
-    root = Path(rec.get("plan", ""))
-    if not Path(rec.get("task_dir", "")).is_dir() or not root.is_dir():
-        return None                      # the plan it belonged to is gone
     try:
         st = Plan(root).state(rec.get("task"))
     except Exception:
@@ -2125,15 +2176,29 @@ def claim_worktree(wt: str, plan: "Plan", t: "Task", where=""):
     body = json.dumps({"plan": str(plan.root), "task": t.id, "task_dir": str(t.dir),
                        "agent": t.agent or None, "at": now(),
                        "where": str(where or "")}, indent=1) + "\n"
+    dst = Path(wt) / WORKTREE_CLAIM
     try:
-        # NEVER THROUGH A LINK (T16, E2): a dangling claim-file symlink was written
-        # through to a file outside the worktree.
-        fd = os.open(str(Path(wt) / WORKTREE_CLAIM), os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+        # ABSENT OR A REGULAR FILE, REPLACED, NEVER WRITTEN INTO (T16/T18, E2): a
+        # dangling symlink was written through to a file outside the worktree, a
+        # FIFO hung the write, a HARD link had its other name overwritten. A new
+        # file beside it, then an atomic rename over the name, touches none of them.
+        try:
+            st = os.lstat(dst)
+            if not (stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode)):
+                return
+        except FileNotFoundError:
+            pass
+        tmp = dst.with_name(f"{WORKTREE_CLAIM}.{os.getpid()}.tmp")
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL
                      | getattr(os, "O_NOFOLLOW", 0), 0o644)
         with os.fdopen(fd, "w") as fh:
             fh.write(body)
-    except OSError:
-        pass                             # a worktree we cannot write to is not ours
+        os.replace(tmp, dst)
+    except Exception:
+        try:
+            tmp.unlink()
+        except Exception:
+            pass                         # a worktree we cannot write to is not ours
 
 
 def sh(argv, timeout=20):

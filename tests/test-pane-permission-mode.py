@@ -135,11 +135,33 @@ for label, cmd, want in (("-dn (CLI ran plan)", "-dn --permission-mode=plan", "p
     chk(f"N5: {label}", pm(VC, H + cmd)["mode"], want)
 chk("N5: --inherit-permission-mode supplies the mode when none is passed (CLI ran plan)",
     pm(VC, "claude -p --inherit-permission-mode plan x")["mode"], "plan")
+chk("N5 (T17): ...in its `=` form too (CLI ran plan)", pm(VC, "claude -p --inherit-permission-mode=plan x")["mode"], "plan")
+chk("N5 (T17): ...and --permission-mode beside it still wins (record matched the CLI)",
+    pm(VC, "claude -p --permission-mode acceptEdits --inherit-permission-mode plan x")["mode"], "acceptEdits")
 u = pm(R, "claude --permission-mode $MODE x")
 chk("N5: a mode that is a shell expansion is recorded as unresolved, not as '$MODE'",
     (u["mode"], "unresolved" in u["source"]), (None, True))
 chk("N5: a backtick expansion is unresolved too", pm(R, "claude --permission-mode `m` x")["mode"], None)
 chk("N5: `$` inside double quotes still expands — unresolved", pm(R, 'claude --permission-mode "$M" x')["mode"], None)
+chk("N5: a backtick inside double quotes still expands — unresolved", pm(R, 'claude --permission-mode "`m`" x')["mode"], None)
+chk("N5: `~` at a word start is expanded by the shell — unresolved",
+    pm(R, "claude --settings ~/s.json --permission-mode plan")["mode"], None)
+for c in "(){}*?[]":
+    chk(f"N5: shell syntax character {c!r} outside quotes is unresolved",
+        pm(R, f"claude --permission-mode plan x{c}y")["mode"], None)
+chk("N5: an unclosed quote does not tokenise — unresolved", pm(R, 'claude --permission-mode "plan')["mode"], None)
+# T17: A STRING HANDED TO ANOTHER INTERPRETER, A LINE CONTINUATION, A LONE CR.
+for label, cmd in (("bash -c", "bash -c 'claude --permission-mode plan x'"),
+                   ("bash -lc", 'bash -lc "claude --dangerously-skip-permissions x"'),
+                   ("sh -c", "sh -c 'claude --permission-mode plan x'"),
+                   ("env -S", "env -S 'claude --permission-mode plan x'"),
+                   ("eval", "eval claude --permission-mode plan x"),
+                   ("a backslash-newline (bash hands the CLI plan)", "claude --permission-mode auto \\\n--permission-mode plan x"),
+                   ("a lone CR", "claude --permission-mode auto\r--permission-mode plan x")):
+    r = pm(R, cmd)
+    chk(f"F2: {label} is unresolved, not 'none passed'", (r["mode"], r["source"].startswith("unresolved")), (None, True))
+chk("SILENT CONTROL: a pane row that runs a script with arguments is still read",
+    pm(R, "bash w.sh --permission-mode auto 'line'")["mode"], "auto")
 chk("N5: a read mode says settings can override it, and the record cannot see them",
     "disableAutoMode" in pm(R, "claude --permission-mode auto x")["source"], True)
 
@@ -251,10 +273,14 @@ HELP_REQUIRED = ["--agent", "--agents", "--append-system-prompt", "--effort", "-
                  "--output-format", "--settings", "--system-prompt", "--permission-prompt-tool", "--max-turns",
                  # variadics take the next token too (T15), and one hidden flag T15 measured
                  "--add-dir", "--allowedTools", "--allowed-tools", "--disallowedTools", "--disallowed-tools",
-                 "--betas", "--file", "--mcp-config", "--tools", "--append-subagent-system-prompt"]
+                 "--betas", "--file", "--mcp-config", "--tools", "--append-subagent-system-prompt",
+                 "--workload", "--plan-mode-instructions"]            # T17 measured both
 bad = [vf for vf in HELP_REQUIRED
        if pm(tpl, tpl["headless"] + f" {vf} --dangerously-skip-permissions")["mode"] != "acceptEdits"]
 chk("value_flags: each required-value flag keeps its value from being read as a flag", bad, [])
+chk("the shipped row reads -rn and -wn as optional-value clusters (rest is the value)",
+    (pm(tpl, tpl["headless"] + " -rn --permission-mode=plan")["mode"],
+     pm(tpl, tpl["headless"] + " -wn --permission-mode=plan")["mode"]), ("plan", "plan"))
 chk("the shipped row reads -dn and --inherit-permission-mode as the CLI does",
     (pm(tpl, tpl["headless"] + " -dn --permission-mode=plan")["mode"],
      pm(tpl, "claude -p --inherit-permission-mode plan x")["mode"]), ("plan", "plan"))

@@ -660,8 +660,9 @@ applied.
 > `permission_overrides` forces its mode, reading stops at `--`, a token holding whitespace is a
 > value and never a flag, and the token after any flag in the row's `value_flags` is that flag's
 > value whatever it looks like (`--append-system-prompt --dangerously-skip-permissions` ran in
-> acceptEdits). Only required-value flags need listing: the CLI never takes a `-`-token as an
-> optional value. Every record says the mode is the one **requested**: `disableAutoMode` and
+> acceptEdits). Required-value AND variadic flags are listed — a variadic takes at least the next
+> token, `-` or not (T15 measured it; this sentence said otherwise until T18); an optional value never
+> takes a `-`-token. Every record says the mode is the one **requested**: `disableAutoMode` and
 > `disableBypassPermissionsMode` in settings turned a requested mode into `default`, the record cannot
 > see settings, and the `-p` envelope carries no mode to read back (measured 2026-12-01).
 >
@@ -673,6 +674,15 @@ applied.
 > rest of the cluster or, as the last letter, the next token, and `--inherit-permission-mode` supplies
 > the mode when none is passed. Reading the mode the CLI actually ran in back from its Stop payload
 > is the verdict this record should become; it needs a per-dispatch hook, not built.
+>
+> **T18, the last round (D34).** A pane command that hands a string to another interpreter (`bash -c`,
+> `eval`, `env -S`), a backslash-newline and a lone CR are unresolved too; the fallback flag's `=` form
+> is read. On the worker's side: the claim file is read without following a link or blocking on a
+> FIFO, at most 64 KiB, every field type-checked, any failure "no holder", and written by atomic
+> replace (a hard link's other name is untouched); the calibration marker is looked for in the first
+> bytes only; git's top level is compared exactly and the folder needs a `.git` of its own that is not a
+> link. **A repository that CONTAINS the plan is granted** (the re-checks' E5): the plan is the
+> worker's working directory already, so the grant adds the repository, not the plan.
 
 ---
 

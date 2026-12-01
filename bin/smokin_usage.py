@@ -292,6 +292,14 @@ def _url_target(key, val):
     rest = val.strip()[m.end():]
     if scheme in ("data", "mailto") or not rest.startswith("//"):
         return f"{scheme}:"
+    # AN `@` ANYWHERE WITHHOLDS THE HOST — restored (T18). T16 removed this as
+    # covered by the hostname rule; T17 showed it is not: in
+    # `https://tok.SECRET/part@github.com` the authority is a valid hostname by the
+    # RFC, while other parsers read `tok.SECRET/part` as userinfo. Ambiguous, so
+    # withheld. NOT SOLVED: a secret AS a host label (`https://SECRET.ngrok.io`) is
+    # kept — the host is the call's target, and naming the target is the point.
+    if "@" in rest:
+        return f"{scheme}://(host withheld: '@' in the URL)"
     # A HOSTNAME OR NOTHING (T16): the re-check put a token into the "host"
     # through `;`, `%3F`, `%40`, `,`, `|` and a non-numeric port, and earlier
     # through userinfo (`user:SECRET@`), which this also withholds. The authority
@@ -334,6 +342,7 @@ def _denial_target(key: str, val, tool: str = ""):
 # the payload — a pretty-printed array element, `key = \"SECRET\"`. Keeping only
 # lines that cannot be part of a JSON value except as bare text is the safe side.
 _RE_PLAIN_LINE = re.compile(r'[^"{}\[\]\\]*')
+_RE_RECORD_START = re.compile(r'[{\[]\s*"')
 
 
 def fallback_result(text: str, row: dict):
@@ -353,7 +362,10 @@ def fallback_result(text: str, row: dict):
     lines = (text or "").split("\n")
     if lines and lines[-1] == "":
         lines = lines[:-1]
-    envelope = isinstance((row or {}).get("result_from"), dict) or any('{"' in ln for ln in lines)
+    # `{` or `[` then optional space then `"` (T18): a pretty-printed or spaced
+    # envelope (`{ "type"`) held no `{"` and, with no row to say so, went whole.
+    envelope = (isinstance((row or {}).get("result_from"), dict)
+                or any(_RE_RECORD_START.search(ln) for ln in lines))
     if not envelope:
         return "\n".join(lines[-20:])
     kept = [ln for ln in lines if _RE_PLAIN_LINE.fullmatch(ln)]

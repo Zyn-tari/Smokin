@@ -319,6 +319,51 @@ try:
 finally:
     os.environ["HOME"] = old_home
 chk("health row 14: with HOME a link into the repository, the repository is still refused", d, [])
+# GIT'S ANSWER, EXACTLY, AND A .git OF ITS OWN (T17, row T2; health round 5 row 16).
+SP = gitrepo(LAB / "sp")
+git("-C", str(SP), "config", "core.worktree", str(SP) + " ")
+d, n = grant([], wt=str(SP))
+chk("row T2: a core.worktree of the same path plus a space is not granted", d, [])
+PAR = gitrepo(LAB / "par")
+(PAR / "sec").mkdir(exist_ok=True)
+git("-C", str(PAR), "config", "core.worktree", str(PAR / "sec"))
+d, n = grant([], wt=str(PAR / "sec"))
+chk("row T2: a folder with no .git that a parent's core.worktree names is not granted", d, [])
+SYMGIT = LAB / "symgit"
+SYMGIT.mkdir(exist_ok=True)
+if not (SYMGIT / ".git").is_symlink():
+    (SYMGIT / ".git").symlink_to(REPO / ".git")
+d, n = grant([], wt=str(SYMGIT))
+chk("row T2: a .git that is a symlink to the main checkout's is not granted", d, [])
+os.environ["GIT_DIR"] = str(REPO / ".git")
+try:
+    d, n = grant([], wt=str(FAKE_DIR))
+finally:
+    del os.environ["GIT_DIR"]
+chk("E8: an exported GIT_DIR does not make a folder with a fake .git a root", d, [])
+PR_REAL = LAB / "pr-real"
+PR_REAL.mkdir(exist_ok=True)
+PR_LINK = LAB / "pr-link"
+if not PR_LINK.is_symlink():
+    PR_LINK.symlink_to(PR_REAL)
+pp = mkplan("p", [], {"fake": {"headless": "bash w.sh"}}, base=PR_LINK,
+            extra=f"**Worktree:** {PR_REAL / 'p' / 'inner'}")
+gitrepo(PR_REAL / "p" / "inner")
+plan_l = S.Plan(pp)
+d, n = S.task_dirs(plan_l, plan_l.tasks["T1"])
+chk("E8: a repository inside the plan, the plan reached through a symlink, is still inside the plan", d, [])
+d, n = grant([], extra=f"see x\r**Worktree:** {REPO}")
+chk("E4: a lone CR inside a prose line does not start a field line", d, [])
+os.environ["HOME"] = "~"
+try:
+    p = mkplan("g", [], {"fake": {"headless": "bash w.sh"}}, extra=f"**Worktree:** {REPO}")
+    plan = S.Plan(p)
+    hc, raised = S.worktree_claim_path(plan, plan.tasks["T1"]), None
+except Exception as e:
+    hc, raised = None, type(e).__name__
+finally:
+    os.environ["HOME"] = old_home
+chk("R3: HOME='~' raises nothing out of the claim path either", raised, None)
 d, n = grant([], extra=f"**Branch:** `t1/x` · **Worktree:** `{REPO}`")
 chk("Grillin's template shape (`**Branch:** … · **Worktree:** `…``) is read", d, [str(REPO)])
 
@@ -358,6 +403,57 @@ try:
 except Exception as e:
     held, raised = None, type(e).__name__
 chk("E2: a claim holding [] is no holder, and raises nothing", (held, raised), (None, None))
+# EVERY SHAPE T17 USED (F1): the claim file is the worker's to write.
+bad = []
+for label, content in (("{plan: 1}", '{"plan": 1}'), ("null", "null"),
+                       ("task_dir a number", '{"plan": "/tmp", "task_dir": 5, "task": "T1"}'),
+                       # UNDER the 64 KiB cap, so json.loads really runs and raises
+                       # RecursionError (not a ValueError) — over it, the cap answers first.
+                       ("30,000 [", "[" * 30_000),
+                       ("3,000 nested objects, closed", '{"a":' * 3_000 + "1" + "}" * 3_000), ("a 3 MB path", '{"plan": "' + "a" * 3_000_000 + '"}'),
+                       ("a task that is not a string", json.dumps({"plan": str(p), "task_dir": str(p / "tasks" / "T1"), "task": 5})),
+                       ("a valid claim padded past the size cap",
+                        json.dumps({"plan": str(p), "task_dir": str(p / "tasks" / "T1"), "task": "T1"}) + " " * S.CLAIM_MAX)):
+    (CLW / S.WORKTREE_CLAIM).unlink(missing_ok=True)
+    (CLW / S.WORKTREE_CLAIM).write_text(content)
+    try:
+        if S.worktree_holder(str(CLW)) is not None:
+            bad.append((label, "held"))
+    except BaseException as e:
+        bad.append((label, type(e).__name__))
+chk("F1: no claim-file content raises out of worktree_holder or is taken as a holder", bad, [])
+(CLW / S.WORKTREE_CLAIM).unlink()
+(CLW / S.WORKTREE_CLAIM).write_text(json.dumps({"plan": str(p), "task_dir": str(p / "tasks" / "T1"), "task": "T1"}))
+chk("SILENT CONTROL: the same claim, unpadded, IS a holder", (S.worktree_holder(str(CLW)) or {}).get("task"), "T1")
+(CLW / S.WORKTREE_CLAIM).unlink()
+with open(CLW / S.WORKTREE_CLAIM, "wb") as fh:
+    fh.truncate(2 ** 31)                         # sparse: no disk, 2 GiB to a reader
+chk("F1: a sparse 2 GiB claim file is no holder, and is not read", S.worktree_holder(str(CLW)), None)
+(CLW / S.WORKTREE_CLAIM).unlink()
+os.mkfifo(CLW / S.WORKTREE_CLAIM)
+import signal as _sig
+class _Hung(BaseException):               # not an OSError: the code's `except Exception` must not swallow it
+    pass
+def _alarm(*_):
+    raise _Hung
+_sig.signal(_sig.SIGALRM, _alarm)
+_sig.alarm(5)
+try:
+    h1 = S.worktree_holder(str(CLW))
+    S.claim_worktree(str(CLW), plan, plan.tasks["T1"])
+    fifo_res = (h1, "fifo" if (CLW / S.WORKTREE_CLAIM).is_fifo() else "replaced")
+except _Hung:
+    fifo_res = "hung"
+finally:
+    _sig.alarm(0)
+chk("F1: a FIFO claim file hangs neither the read nor the write, and is left alone", fifo_res, (None, "fifo"))
+(CLW / S.WORKTREE_CLAIM).unlink()
+VICTIM = LAB / "claim-victim.txt"
+VICTIM.write_text("untouched\n")
+os.link(VICTIM, CLW / S.WORKTREE_CLAIM)
+S.claim_worktree(str(CLW), plan, plan.tasks["T1"])
+chk("F1: a claim file that is a HARD link is replaced, its other name untouched", VICTIM.read_text(), "untouched\n")
+chk("SILENT CONTROL: ...and the claim is really written", json.loads((CLW / S.WORKTREE_CLAIM).read_text()).get("task"), "T1")
 
 
 # A PLAN THAT LIVES INSIDE ITS OWN REPOSITORY — the common case — may name that
@@ -454,7 +550,7 @@ LEAKS = [
     ("Bash", {"command": "API_KEY=sk-SECRET-0123 curl https://x"}, "command (37 chars)"),
     ("Bash", {"command": "PGPASSWORD='SECRET' psql"}, "command (24 chars)"),
     ("Monitor", {"command": "cat>.env<<<SECRET"}, "command (17 chars)"),
-    ("WebFetch", {"url": "https://user:SECRET@host.test/x"}, "https://(host withheld: not a plain hostname)"),
+    ("WebFetch", {"url": "https://user:SECRET@host.test/x"}, "https://(host withheld: '@' in the URL)"),
     ("WebFetch", {"url": "https://host.test/tok/SECRET/x?a=SECRET#SECRET"}, "https://host.test"),
     ("WebFetch", {"url": "data:text/plain,SECRET"}, "data:"),
     ("Grep", {"pattern": "SECRET-[0-9]+"}, "pattern (13 chars)"),
@@ -508,6 +604,15 @@ dl5 = U.denials_from(env3, row) or []
 leaked = [LEAKS3[i] for i, x in enumerate(dl5) if "secret" in json.dumps(x).lower()]
 chk("N4: none of T15's eleven host-, path- and tool-shaped payloads reaches the receipt", leaked, [])
 chk("...and a tool name that is not a string is '?'", (dl5[-1:] or [{}])[0].get("tool"), "?")
+# T17'S, and T16's regression (F3): an `@` the RFC does not read as userinfo.
+LEAKS4 = [("WebFetch", {"url": u}) for u in (
+    "https://tok.SECRETVALUE/part@github.com", "https://tok.SECRETVALUE#@github.com",
+    "https://tok.SECRETVALUE?@github.com", "https://u.p.SECRET/x@h")] + [
+    ("Read", {"file_path": "//host/share/SECRET"})]
+dl6 = U.denials_from(json.dumps({"type": "result", "permission_denials": [
+    {"tool_name": a, "tool_input": b} for a, b in LEAKS4]}), row) or []
+chk("F3: an `@` anywhere after the scheme withholds the host again; a //host path is not kept",
+    [LEAKS4[i] for i, x in enumerate(dl6) if "secret" in json.dumps(x).lower()], [])
 dl4 = U.denials_from(json.dumps({"type": "result", "permission_denials": [
     {"tool_name": "Read", "tool_input": {"file_path": "https://example.test/x?k=v"}}]}), row) or [{}]
 chk("a URL in a path field is read as a URL — scheme and host", dl4[0].get("target"), "https://example.test")
@@ -603,6 +708,10 @@ chk("SILENT CONTROL: a transcript with no envelope keeps the 20-line tail, brack
     U.fallback_result("\n".join(TAIL30), {}).split("\n"), TAIL30[-20:])
 chk("E: an envelope in a row that declares none is still filtered (runtimes.json unreadable, T15)",
     D1_SECRET in U.fallback_result("prose\n" + TORN, {}), False)
+SPACED = ('{ "type": "result",\n  "permission_denials": [ { "tool_input": { "content":\n    "'
+          + D1_SECRET + '" } } ] }')
+chk("D1 (T17): a spaced envelope with no `{\"` anywhere, in a row that declares none, is still filtered",
+    D1_SECRET in U.fallback_result("prose\n" + SPACED, {}), False)
 # U+2028 (T15, D1): a VALID one-line envelope whose payload holds one. JSON does
 # not escape it; `splitlines()` split there, nothing lifted, the pieces leaked.
 ENV_LS = json.dumps({"type": "result", "subtype": "success", "result": "Done.",

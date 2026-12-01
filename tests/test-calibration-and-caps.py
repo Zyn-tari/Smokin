@@ -94,10 +94,14 @@ def plan(name, *, calib=None, worktree=None, env=None, headless="true"):
     return p
 
 
-def tick(p, *extra, parent=None):
+def tick(p, *extra, parent=None, mem=None):
     e = dict(os.environ, **(parent or {}))
+    pre = None
+    if mem:
+        import resource
+        pre = lambda: resource.setrlimit(resource.RLIMIT_AS, (mem, mem))
     subprocess.run([sys.executable, str(SMOKIN), "tick", str(p), *extra],
-                   capture_output=True, text=True, timeout=120, env=e)
+                   capture_output=True, text=True, timeout=120, env=e, preexec_fn=pre)
     return json.loads((p / ".smokin" / "dispatch" / "T1.json").read_text())
 
 
@@ -186,6 +190,16 @@ try:
         rec, why = None, "hung"
     chk("E3: a named pipe at CLAUDE.md is not read and not written — the tick returns",
         "not a regular file" in why, True)
+    ws = gitrepo(LAB / "wt-sparse")
+    with open(ws / "CLAUDE.md", "wb") as fh:
+        fh.truncate(2 ** 31)                        # T17 R3: sparse — the whole file was read
+    try:
+        rec = tick(plan("sparse", calib="# x\n", worktree=str(ws)), mem=1024 * 1024 * 1024)
+        res = (rec["calibration"]["placed"], "did not write" in rec["calibration"].get("why", ""))
+    except Exception as e:
+        res = f"the tick died: {type(e).__name__}"
+    chk("R3: a sparse 2 GiB CLAUDE.md is read only as far as the marker — the tick finishes under 1 GiB",
+        res, (False, True))
 
     print("\n=== 5 · CONTROL · a dry run touches nothing a worker would see ===")
     wt2 = gitrepo(LAB / "wt-dry")

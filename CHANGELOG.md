@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased — the worker side, closed · 2026-12-01
+
+The scoped re-check of the release below (cc-332-alignment T17) held **9 of 20**: T14's three regressions now hold,
+count-once holds as worded, and four worker-side holes did not. D34: fix-only, then close.
+
+- **The claim file cannot stop the tick** (F1, E2): a worker could end or hang every task's tick with `{"plan": 1}`,
+  200,000 `[`, a 3 MB path, a sparse 1 TiB file or a FIFO. Now: no link followed, no FIFO blocked on, 64 KiB at most,
+  fields type-checked, any failure "no holder"; written by atomic replace, so a hard link's other name is untouched.
+- **The calibration marker is read from the first bytes only** (R3): a sparse 1 TiB `CLAUDE.md` raised MemoryError.
+- **The `@` rule is back** (F3): T16 removed it as covered; `https://tok.SECRET/part@github.com` proved it was not.
+  A secret as a host label is kept, documented — the host is the target.
+- **An envelope is recognised by `{` or `[`, optional space, `"`** (D1): a spaced envelope escaped the fallback.
+- **git's top level is compared exactly; the folder needs a `.git` of its own, not a link** (row T2).
+- **TASK.md is read raw for the worktree rule**: a lone CR no longer starts a field line.
+- **Mode, author side:** `bash -c` / `eval` / `env -S`, a backslash-newline and a lone CR are unresolved; the fallback
+  flag's `=` form is read; `--workload` and `--plan-mode-instructions` take a value.
+- **Records corrected:** DESIGN on variadic flags; E5 (a repository containing the plan is granted) documented.
+
+Harnesses: add-dir 167, permission mode 87, calibration 41, model 37, stop hook 42, serialisation 27. The plan's
+`tools/t18-mutrun.sh`: 39 mutants, each killed by its own check, silent control on all six. Run 1 left one survivor
+— the claim reader's broad `except` — because both nested-JSON fixtures were over the 64 KiB cap, which refused them
+before `json.loads` ran; fixtures under the cap kill it. A regular-file test in the claim reader was removed as dead:
+the non-blocking open and the broad `except` already make a FIFO or a directory "no holder".
+
 ## Unreleased — count-once, and a stated threat model · 2026-12-01
 
 The fresh re-check of the release below (cc-332-alignment T15) held **7 of 17**, the fourth round in a row
