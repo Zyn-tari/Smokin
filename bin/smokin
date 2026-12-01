@@ -120,12 +120,21 @@ import smokin_digest as D                                          # noqa: E402
 import smokin_invariants as I                                       # noqa: E402
 import smokin_usage as U                                            # noqa: E402
 import smokin_memory as M                                           # noqa: E402
-# NOT anchored to line start: Grillin's own register puts several of these on
-# one line — "**Blocked by:** — · **Blocks:** T2" and "**Dispatch:** inproc ·
+# NOT anchored to line start ALONE: Grillin's own register puts several of these
+# on one line — "**Blocked by:** — · **Blocks:** T2" and "**Dispatch:** inproc ·
 # **Runtime:** `demo`". An anchored pattern silently reads only the first field
 # on each line and defaults the rest, which is how a task with a declared
 # runtime dispatched as "no-headless-mode".
-RE_FIELD = lambda n: re.compile(rf"\*\*{n}:\*\*\s*([^·\n]*?)(?=\*\*|·|$)", re.M | re.I)
+#
+# BUT NOT ANYWHERE EITHER. A field is where a header puts it: at the start of a
+# line, or after the ` · ` joining fields. Unanchored, a Steps sentence saying
+# "never set **Interrupt:** yes here" routed the task to a pane, and one naming
+# "**Branch:**" held a finished plan at NOT COMPLETE — fields a header usually
+# leaves out are read from the first place they appear. Same rule, same day, as
+# Grillin's (cc-332-alignment D35). `[ \t]*`, not `\s*`: `\s*` crossed the
+# newline, so an empty field took the next line as its value.
+RE_FIELD = lambda n: re.compile(rf"(?:^|·)[ \t]*\*\*{n}:\*\*[ \t]*([^·\n]*?)(?=\*\*|·|$)",
+                                re.M | re.I)
 RE_STATUS = RE_FIELD("Status")
 RE_OWNER = RE_FIELD("Owner")
 RE_BLOCKED = RE_FIELD("Blocked by")
@@ -188,8 +197,8 @@ RE_AGENT_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$")
 # as RE_READER, which diverged exactly this way and was caught by an adversary.
 RE_OWNER_LINE = re.compile(r"^\*\*Owner\b[^:]*:\*\*\s*([^·\n]+?)\s*(?=\*\*|·|$)", re.M | re.I)
 RE_AGENT_LINE = re.compile(r"^\*\*Agent\b[^:]*:\*\*\s*`?([^`·\n]+?)`?\s*(?=\*\*|·|$)", re.M | re.I)
-RE_MODEL = re.compile(r"\*\*Model:\*\*\s*`?([^`·\n]+?)`?\s*(?=\*\*|·|$)", re.M | re.I)
-RE_PERSONA = re.compile(r"\*\*(?:Agent|Persona):\*\*\s*`?([^`·\n]+?)`?\s*(?=\*\*|·|$)", re.M | re.I)
+RE_MODEL = re.compile(r"(?:^|·)[ \t]*\*\*Model:\*\*[ \t]*`?([^`·\n]+?)`?\s*(?=\*\*|·|$)", re.M | re.I)
+RE_PERSONA = re.compile(r"(?:^|·)[ \t]*\*\*(?:Agent|Persona):\*\*[ \t]*`?([^`·\n]+?)`?\s*(?=\*\*|·|$)", re.M | re.I)
 RE_WORKERS = re.compile(r"^\*\*Workers:\*\*\s*(.+)$", re.M | re.I)
 
 # The ceiling on a single wait inside `run`. Not a poll interval — the waiter

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased — a field in a sentence is not a field · 2026-12-01
+
+TASK.md fields were read from the first place they appeared, anywhere. Fields a header usually leaves out were the
+exposed ones: a Steps sentence saying "never set **Interrupt:** yes" routed the task to a pane, and one naming
+"**Branch:**" held a finished plan at NOT COMPLETE. Every field pattern now matches only at a line start or after the
+` · ` that joins header fields — the multi-field lines `RE_FIELD`'s comment warns about still read — and an empty field
+no longer takes the next line as its value. Same rule as Grillin's, same day; `RE_MODEL` and `RE_PERSONA` stay
+character-for-character with the gate. `tests/test-continuity.py` D35: 3 behaviour checks and one per pattern.
+
 ## Unreleased — the adversary's eight, answered · 2026-12-01
 
 qa-open-ends T8 held **59 of 69** claims and found eleven defects; eight are Smokin's. D24: fix-only, each with its

@@ -1311,6 +1311,31 @@ chk("...it was re-judged exactly once",
 has("...and the task's status now says so",
     (q3 / "tasks" / "T1" / "TASK.md").read_text(), "**Status:** BLOCKED")
 
+print("\n=== D35 · a field in a sentence is not a field ===")
+# The field patterns matched anywhere, and the fields a header usually leaves out
+# are read from the first place they appear — so a Steps sentence could route a
+# task or hold a finished plan. A field is where a header puts it: a line start,
+# or after the ` · ` joining fields on one line (cc-332-alignment D35).
+fq = mkplan("field-prose", [dict(tid="T1", owner="worker-T1")])
+tm = fq / "tasks" / "T1" / "TASK.md"
+tm.write_text(tm.read_text().replace("## What you own",
+    "## Steps\n1. Never set **Interrupt:** yes on this task, and it has no **Branch:** feature/x either.\n\n"
+    "## What you own", 1))
+ft = S.Task(fq / "tasks" / "T1")
+chk("a prose **Interrupt:** yes does not route the task to a pane", ft.route()[0], "inproc")
+chk("a prose **Branch:** declares no branch", ft.branch, "")
+chk("CONTROL · the header's runtime, after ` · `, is still read", ft.runtime, "demo")
+for name, rx in [(n, getattr(S, n)) for n in ("RE_STATUS", "RE_OWNER", "RE_BLOCKED", "RE_DISPATCH",
+                 "RE_RUNTIME", "RE_BUDGET", "RE_INTERRUPT", "RE_WATCH", "RE_TYPE", "RE_BRANCH",
+                 "RE_KIND", "RE_EFFORT_T", "RE_AGENT", "RE_MODEL", "RE_PERSONA")]:
+    f = rx.pattern.split(r"\*\*")[1].rstrip(":").replace("(?:Agent|Persona)", "Agent").rstrip(":")
+    g = lambda m: (m.group(1) or "").strip().strip("`") if m else None
+    chk(f"{name}: read at a line start and after ` · `, not in a sentence, not across a newline",
+        (g(rx.search(f"**{f}:** high\n")), g(rx.search(f"**Note:** x · **{f}:** high\n")),
+         g(rx.search(f"1. The word **{f}:** high is in a sentence.\n")),
+         g(rx.search(f"**{f}:**\nhigh\n")) == "high"),
+        ("high", "high", None, False))
+
 print()
 if fails:
     print(f"\033[31m{fails} failed\033[0m")
