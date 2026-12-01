@@ -454,6 +454,53 @@ os.link(VICTIM, CLW / S.WORKTREE_CLAIM)
 S.claim_worktree(str(CLW), plan, plan.tasks["T1"])
 chk("F1: a claim file that is a HARD link is replaced, its other name untouched", VICTIM.read_text(), "untouched\n")
 chk("SILENT CONTROL: ...and the claim is really written", json.loads((CLW / S.WORKTREE_CLAIM).read_text()).get("task"), "T1")
+# D37 (cc-332 health round 6, rows 17-18): the four behaviours that had no check.
+CLAIM_OK = json.dumps({"plan": str(p), "task_dir": str(p / "tasks" / "T1"), "task": "T1"})
+(CLW / S.WORKTREE_CLAIM).unlink(missing_ok=True)
+os.mkfifo(CLW / S.WORKTREE_CLAIM)
+_wfd = os.open(CLW / S.WORKTREE_CLAIM, os.O_RDWR | os.O_NONBLOCK)   # a live writer, claim already in the pipe
+os.write(_wfd, CLAIM_OK.encode())
+try:
+    _h = S.worktree_holder(str(CLW))
+finally:
+    os.close(_wfd)
+chk("D37: a FIFO a live writer filled with a valid claim is no holder — regular files only", _h, None)
+(CLW / S.WORKTREE_CLAIM).unlink()
+CL_TARGET = LAB / "claim-elsewhere.json"
+CL_TARGET.write_text(CLAIM_OK)
+os.symlink(CL_TARGET, CLW / S.WORKTREE_CLAIM)
+chk("D37: a claim file that is a symlink to a valid claim is no holder — the read follows no link",
+    S.worktree_holder(str(CLW)), None)
+S.claim_worktree(str(CLW), plan, plan.tasks["T1"])
+chk("D37: ...and the writer REPLACES the link with a real claim, leaving its target alone",
+    ((CLW / S.WORKTREE_CLAIM).is_symlink(),
+     json.loads((CLW / S.WORKTREE_CLAIM).read_text()).get("task") if (CLW / S.WORKTREE_CLAIM).is_file() else None,
+     CL_TARGET.read_text() == CLAIM_OK),
+    (False, "T1", True))
+(CLW / S.WORKTREE_CLAIM).unlink()
+os.chmod(CLW, 0o555)
+try:
+    S.claim_worktree(str(CLW), plan, plan.tasks["T1"])
+    _wr = None
+except Exception as e:
+    _wr = type(e).__name__
+finally:
+    os.chmod(CLW, 0o755)
+chk("D37: writing a claim into a worktree it cannot write raises nothing", _wr, None)
+with open(CLW / S.WORKTREE_CLAIM, "wb") as fh:
+    fh.truncate(2 ** 31)
+_asked, _real_read = [], os.read
+def _spy(fd, n):
+    _asked.append(n)
+    return _real_read(fd, min(n, 1 << 20))    # never actually pull 2 GiB, even under a mutant
+S.os.read = _spy
+try:
+    S.worktree_holder(str(CLW))
+finally:
+    S.os.read = _real_read
+chk("D37: the 2 GiB claim file is asked for at most CLAIM_MAX + 1 bytes — never read whole",
+    (bool(_asked), max(_asked or [0]) <= S.CLAIM_MAX + 1), (True, True))
+(CLW / S.WORKTREE_CLAIM).unlink()
 
 
 # A PLAN THAT LIVES INSIDE ITS OWN REPOSITORY — the common case — may name that

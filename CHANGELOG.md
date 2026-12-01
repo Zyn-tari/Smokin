@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased — the claim file, finished · 2026-12-01
+
+cc-332-alignment's last health round left the claim file with one gap and four behaviours nothing probed (round 6, rows
+17-18). **The read now takes regular files only**, asked of the open descriptor: an empty FIFO already read as empty,
+but one a live writer had filled with a valid claim was read like a file. **A symlink claim file is replaced, not
+refused** — a departure from T18's wording, kept on purpose and recorded (D37): refusing leaves no claim, and the reader
+refuses a link too, so a planted link would make the worktree look free. New checks for each, plus "writing into a
+worktree it cannot write raises nothing" and "a 2 GiB claim file is asked for at most CLAIM_MAX + 1 bytes" (the old
+check could not tell a bounded read from a swallowed MemoryError). `tests/test-dispatch-add-dir.py`: 5 new checks.
+
 ## Unreleased — Haiku 5.5 workers get the effort their task declares · 2026-12-01
 
 `EFFORT_UNSUPPORTED` was `("haiku",)` — the family. Right while Haiku 4.5 was the only Haiku; but Haiku 5.5 takes an
