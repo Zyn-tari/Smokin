@@ -8,8 +8,8 @@
   "readThisIfYouAreAnAgent": {
     "whatThisRepoIs": "A runtime, not a method. The method is Grillin (separate repo). This repo contains three executables and the contract they implement.",
     "theOneInvariant": "Every fact the orchestrator needs is a file inside the plan directory. Nothing is held in a process, a session, or a conversation. If you cannot reconstruct it from the plan directory, it does not exist.",
-    "howToOperateIt": ["smokin doctor <plan>", "smokin tick <plan>", "repeat until exit 0 (complete) or exit 3 (stuck)"],
-    "exitCodes": {"0": "plan complete — every task verified", "1": "work in flight, tick again", "2": "not a plan directory", "3": "stuck — nothing running and nothing ready"},
+    "howToOperateIt": ["smokin doctor <plan>", "smokin tick <plan>", "repeat while it exits 1; stop on 0 (complete), 3 (stuck), 4 (halted) or 5 (waiting on a person — answer tasks/<ID>/QUESTIONS.md with ANSWER.md, or do the person's task, then tick again)"],
+    "exitCodes": {"0": "plan complete — every task verified", "1": "work in flight, tick again", "2": "not a plan directory", "3": "stuck — nothing running and nothing ready", "4": "halted — an invariant broke or a ruling said stop; read HALT.json, then smokin resume", "5": "waiting on a person — an open question, a person's task, or verified branches no integration task merges"},
     "doNot": [
       "Do NOT wait on an agent's lifecycle state instead of its receipt. On a real machine `herdr agent list` reported two bare login shells as idle claude agents; a false idle is indistinguishable from a finished worker.",
       "Do NOT read a pane's screen to detect completion. A TUI on the alternate screen never reaches scrollback. Watch the filesystem.",

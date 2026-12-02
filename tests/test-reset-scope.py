@@ -241,6 +241,62 @@ chk("`reset --all --run <id>` is refused", rc, 2)
 chk("...and changes nothing",
     (state(p, "T1"), state(p, "T2"), status_of(p, "T1"), status_of(p, "T2")), before)
 
+print("\n=== 11 · `reset --task` retires ONE task, and nothing it does not own ===")
+# THE GAP (2026-12-02, a real operator run). `reset --run` was the only way to run
+# a task again and it retires every task of that run: three verified tasks would
+# have gone back to NOT STARTED to redo one. The operator moved files by hand,
+# missed emit.lock, and the next receipt was dropped silently.
+def same_run(name, blocked_by_t1=False):
+    """mkplan, with T2 moved into T1's run rAAA — the case `--run` cannot separate."""
+    p = mkplan(name)
+    for f in (p / ".smokin" / "dispatch" / "T2.json", p / "tasks" / "T2" / "RECEIPT.json"):
+        f.write_text(f.read_text().replace("rBBB", "rAAA"))
+    for f in (p / ".smokin" / "spool" / "inbox").glob("*rBBB*"):
+        f.write_text(f.read_text().replace("rBBB", "rAAA"))
+        f.rename(f.with_name(f.name.replace("rBBB", "rAAA")))
+    if blocked_by_t1:
+        t2 = p / "tasks" / "T2" / "TASK.md"
+        t2.write_text(t2.read_text().replace("**Blocked by:** —", "**Blocked by:** T1"))
+    (p / "tasks" / "T1" / ".smokin").mkdir(exist_ok=True)
+    (p / "tasks" / "T1" / ".smokin" / "emit.lock").write_text("")
+    (p / "tasks" / "T1" / "ANSWER.md").write_text("A person's answer.\n")
+    (p / "tasks" / "T1" / ".smokin" / "attempts" / "1").mkdir(parents=True)
+    return p
+
+p = same_run("task-one", blocked_by_t1=True)
+rc, out = cli("--task", "T1", str(p))
+chk("`reset --task T1` succeeds", rc, 0)
+chk("...T1's work is gone and it is NOT STARTED", (state(p, "T1"), status_of(p, "T1")), (NONE, "NOT STARTED"))
+chk("...its emit.lock is gone, so the next receipt is not swallowed",
+    (p / "tasks" / "T1" / ".smokin" / "emit.lock").exists(), False)
+chk("...T2, verified in the SAME run, is untouched", (state(p, "T2"), status_of(p, "T2")), (ALL, "DONE"))
+chk("...the run itself is not retired: run.json stays", (p / ".smokin" / "run.json").exists(), True)
+chk("...a person's ANSWER.md and the earlier attempts are kept",
+    ((p / "tasks" / "T1" / "ANSWER.md").exists(),
+     (p / "tasks" / "T1" / ".smokin" / "attempts" / "1").is_dir()), (True, True))
+chk("...and the verified dependant is NAMED, not silently left stale",
+    "note T2: verified, and it depends on T1" in out, True)
+
+p = same_run("task-nodep")
+rc, out = cli("--task", "T1", str(p))
+chk("SILENT CONTROL: no dependant, no note", ("note " in out, rc), (False, 0))
+
+for label, args in (("an unknown task", ("--task", "T9")),
+                    ("--task with --all", ("--task", "T1", "--all")),
+                    ("--task with a --run that has no work in it", ("--task", "T1", "--run", "rBBB"))):
+    p = mkplan("task-refuse")
+    before = (state(p, "T1"), state(p, "T2"), status_of(p, "T1"), status_of(p, "T2"))
+    rc, out = cli(*args, str(p))
+    chk(f"{label} is refused with exit 2", rc, 2)
+    chk("...and changes nothing", (state(p, "T1"), state(p, "T2"), status_of(p, "T1"), status_of(p, "T2")), before)
+
+p = mkplan("task-running")
+for f in ("RECEIPT.json", "VERDICT.json"):
+    (p / "tasks" / "T1" / f).unlink()
+rc, out = cli("--task", "T1", str(p))
+chk("a task dispatched with no receipt yet — its worker may be live — is refused", rc, 2)
+chk("...and its dispatch record is left alone", (p / ".smokin" / "dispatch" / "T1.json").exists(), True)
+
 print()
 shutil.rmtree(LAB, ignore_errors=True)
 if fails:

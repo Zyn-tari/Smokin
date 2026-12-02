@@ -192,9 +192,19 @@ def main() -> int:
     # honouring it carries no way to fake success. Dispatch resets Status to
     # IN PROGRESS before the worker runs, so a stale BLOCKED from a prior verdict
     # cannot leak here.
-    if (declared_status(tdir) == "BLOCKED"
-            or ((tdir / "QUESTIONS.md").is_file()
-                and (tdir / "QUESTIONS.md").stat().st_size > 0)):
+    #
+    # A QUESTION IS THIS ATTEMPT'S ONLY IF IT CHANGED WHILE IT RAN. An answered
+    # question stays on disk for the re-run to read, and counting it made the
+    # re-run's receipt `blocked` too — so the task read as answered again and
+    # was dispatched on every tick. The dispatch record holds the question as
+    # it was at dispatch; a record from before that key keeps the old rule,
+    # minus a question that already has its answer.
+    q_now = D.file_sha(tdir / "QUESTIONS.md")
+    if "questions_before" in disp and D.usable(disp.get("questions_before")):
+        asked_now = bool(q_now) and D.is_hash(q_now) and q_now != disp["questions_before"]
+    else:
+        asked_now = bool(q_now) and not (tdir / "ANSWER.md").is_file()
+    if declared_status(tdir) == "BLOCKED" or asked_now:
         claim = "blocked"
 
     # The capability table, read here for exactly one reason: the transcript's

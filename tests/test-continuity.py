@@ -464,6 +464,85 @@ has("...and it dispatched T1 after the answer landed", r.stdout, "dispatch T1")
 chk("...then ran on to a terminal reading of its own", r.returncode in (0, 3), True)
 
 
+print("\n=== 7d2 · a WORKER that asks: the answer brings the task back (2026-12-02) ===")
+# THE PATH 7c/7d NEVER TOOK. They write QUESTIONS.md by hand on a task nothing
+# dispatched — no worker, no receipt, no verdict. A real operator's worker asked
+# and exited; its receipt said `blocked`, the tick graded it, the task was
+# refuted, and the answer never brought it back: "WAITING ON A PERSON", then
+# "STUCK" the moment the person answered. Here the WORKER writes the question.
+ASKER = r"""#!/usr/bin/env bash
+tid=$(printf '%s' "$*" | grep -oE 'tasks/[A-Z][0-9]+' | head -1 | cut -d/ -f2)
+[ -z "$tid" ] && exit 9
+printf '%s\n' "$*" >> "tasks/$tid/LINES.txt"
+if [ "$tid" = T1 ] && [ -f tasks/T1/DECLARE ]; then
+  sed -i 's/^\*\*Status:\*\*.*/**Status:** BLOCKED/' tasks/T1/TASK.md; exit 0
+fi
+if [ "$tid" = T1 ] && [ ! -f tasks/T1/ANSWER.md ]; then
+  printf '# T1 asks\n\nLinear or exponential?\n' > tasks/T1/QUESTIONS.md; exit 0
+fi
+if [ "$tid" = T1 ] && [ -f tasks/T1/SECOND ] && ! grep -q again tasks/T1/QUESTIONS.md; then
+  printf '# T1 asks again\n\nCapped where?\n' > tasks/T1/QUESTIONS.md; exit 0
+fi
+echo done > "tasks/$tid/OUT.md"
+"""
+RUN = ["run", "--no-wait", "--max-ticks", "30", "--interval", "0.2"]
+def asker(name):
+    p = mkplan(name, [dict(tid="T1", owner="worker-a", agent="impl"),
+                      dict(tid="T2", owner="worker-b", agent="impl2")])
+    (p / "demo-agent.sh").write_text(ASKER)
+    return p
+def lines(p):
+    f = p / "tasks" / "T1" / "LINES.txt"
+    return f.read_text().splitlines() if f.is_file() else []
+
+p = asker("workerasks")
+r = run_cli(RUN, p)
+chk("the worker asked: `run --no-wait` exits 5, a person's turn", r.returncode, 5)
+chk("...T1's state is `asked`, not refuted", S.Plan(p).state("T1"), "asked")
+hasnt("...and the question was NOT graded as a refutation", r.stdout, "verdict  T1")
+has("...and the run names the question", r.stdout, "T1 asks")
+rw = run_cli(["wait", "--task", "T1", "--timeout", "2"], p)
+chk("`smokin wait --task T1` on an asked task returns 5 at once", rw.returncode, 5)
+
+(p / "tasks" / "T1" / "ANSWER.md").write_text("Exponential.\n")
+chk("an ANSWER.md makes it `answered`", S.Plan(p).state("T1"), "answered")
+chk("...which the frontier takes", "T1" in S.Plan(p).frontier(), True)
+r = run_cli(RUN, p)
+chk("after the answer the plan completes: exit 0", r.returncode, 0)
+chk("...T1 verified", S.Plan(p).state("T1"), "verified")
+chk("...dispatched ONCE after the answer, not on every tick", r.stdout.count("dispatch T1"), 1)
+rec = json.loads((p / ".smokin" / "dispatch" / "T1.json").read_text())
+chk("...as attempt 2, with its own seq", (rec["attempt"], rec["seq"].endswith(":T1:2")), (2, True))
+chk("...the asking attempt kept, not deleted, under .smokin/attempts/1",
+    sorted(x.name for x in (p / "tasks" / "T1" / ".smokin" / "attempts" / "1").iterdir())[:2],
+    ["RECEIPT.json", "T1.json"])
+L = lines(p)
+chk("...and the re-run worker was TOLD the answer exists", "ANSWER.md" in (L[-1] if L else ""), True)
+chk("SILENT CONTROL: the first dispatch line said nothing about an answer",
+    "ANSWER.md" in (L[0] if L else "x ANSWER.md"), False)
+
+p = asker("asksagain")
+(p / "tasks" / "T1" / "SECOND").write_text("")
+run_cli(RUN, p)
+(p / "tasks" / "T1" / "ANSWER.md").write_text("Exponential.\n")
+r = run_cli(RUN, p)
+chk("a SECOND question on attempt 2 waits for a person again: exit 5", r.returncode, 5)
+chk("...asked, not answered by the old ANSWER.md", S.Plan(p).state("T1"), "asked")
+chk("...dispatched once, no loop", r.stdout.count("dispatch T1"), 1)
+hasnt("...and not STUCK", r.stdout, "STUCK")
+(p / "tasks" / "T1" / "ANSWER.md").write_text("Exponential, capped at 30s.\n")
+r = run_cli(RUN, p)
+chk("a new answer runs it again and it verifies, as attempt 3",
+    (r.returncode, S.Plan(p).state("T1"),
+     json.loads((p / ".smokin" / "dispatch" / "T1.json").read_text())["attempt"]), (0, "verified", 3))
+
+p = asker("declaredblock")
+(p / "tasks" / "T1" / "DECLARE").write_text("")
+r = run_cli(RUN, p)
+chk("CONTROL: **Status:** BLOCKED with no question keeps its old meaning — not `asked`",
+    S.Plan(p).state("T1") in ("asked", "answered"), False)
+
+
 print("\n=== 7e · `smokin status` answers the question the update policy asks ===")
 # THE DEFECT. CHANGELOG's update policy says "smokin status <plan> — 0 = complete,
 # 3 = stuck. Either is safe to update on. Exit 1 means work is in flight." That

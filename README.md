@@ -231,6 +231,7 @@ verdict  T3  REFUTED
 | `smokin remember <plan> --agent … --task … --claim … --observation … --command …` | write one entry down. **Refused without the command that produced it**, and refused for a `--task` that names no task in this plan. It is a shape check, not a judgement about the prose — see DESIGN §2h |
 | `smokin resume <plan>` | clear a halt, after a human has read it |
 | `smokin reset --run <id> <plan>` | retire **that run** — its receipts, verdicts, artefacts, statuses and rulings, and nothing another run owns. A run is any id a dispatch record, receipt, spool pointer, `run.json` or `HALT.json` names, so the current run can be reset before it dispatches anything. A task another run also has work in is kept and named. An id this plan has no trace of changes nothing and exits 2. `--all` retires every run; bare `reset`, and `--all` with `--run`, refuse. Memory entries are kept; the recalls rendered from them are not |
+| `smokin reset --task <ID> <plan>` | retire **one task** — its receipt, verdict, artefacts, dispatch record, spool pointers, emit lock and status — and leave every other task as it is, including tasks of the same run. Refused while the task may still be running, for an unknown task, and with `--all`. A verified task that depends on it is named, not reset. `ANSWER.md` and earlier attempts are kept |
 
 ### What `smokin status` returns
 
@@ -308,6 +309,13 @@ existing is the whole signal, so there is nothing to parse and nothing for you t
 question parks its own branch and nothing else; when the only work left is yours, `smokin run`
 **holds**: it watches the plan directory and carries on by itself the moment the answer lands.
 You are not the scheduler. `--no-wait` restores the exit for cron and CI, where nobody is coming.
+
+When the answer lands, the task runs **again, as a new attempt**: the attempt that asked is set
+aside under `tasks/<ID>/.smokin/attempts/<n>/`, and the new worker is told in its dispatch line
+that `ANSWER.md` is waiting. A question is graded as a question, never as a failed claim. If the
+re-run asks something new, write a new `ANSWER.md`; the old one does not answer it. (Until
+2026-12-02 this paragraph was not true for a question a *worker* wrote: the task was refuted, and
+the answer never brought it back.)
 
 **A task a person owns is never handed to a model.** Grillin already decides who counts as a
 person — `**Owner:** human`, or `**Workers:** human` in PLAN.md for a plan of people with job
@@ -421,6 +429,14 @@ capacity — the one constraint no tool in the prior art solved.
 
 *Honest limit:* only clauses 3 and 5 have an external referent. A check on the others proves
 self-consistency, not truth.
+
+**The budget.** A task with no `**Budget:**` gets **900 seconds** — which is also the most an
+in-process worker can have; anything above it routes the task to a pane (clause 4). The budget
+is **when Smokin stops waiting, not when the worker stops**: at the first tick past it the task is
+reaped (a `reaped` receipt, then a verdict on whatever is there), and the worker process is not
+signalled — Smokin never asks a process whether it is alive (DESIGN §3j). So an over-budget worker
+keeps running and keeps spending, and `run` can say STUCK while it does. When it finishes, its
+own receipt replaces the reaper's and the next tick re-judges it.
 
 ---
 

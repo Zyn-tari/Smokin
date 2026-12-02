@@ -19,13 +19,16 @@ smokin — an idempotent tick that dispatches a Grillin plan from disk.
              --recapture     take a new baseline, deliberately and on the record
     smokin resume            clear a halt, after a human has read it
     smokin reset --run <id>  retire THAT RUN's receipts and dispatch records, and
-                             put only that run's tasks back to NOT STARTED — the
-                             ONLY way to run a task again. Smokin never retries on
-                             its own, and deleting a task's files by hand is not
-                             supported: a leftover .smokin/emit.lock then swallows
-                             the next receipt. It is also why attempt and seq are 1.
+                             put only that run's tasks back to NOT STARTED.
                              An id this plan has no trace of changes NOTHING and
                              exits 2, and prints the ids that do exist.
+    smokin reset --task <ID> retire ONE task's work; every other task stays as it
+                             is. Refused while that task may still be running.
+                             Smokin never retries a failed task on its own, and
+                             deleting a task's files by hand is not supported: a
+                             leftover .smokin/emit.lock then swallows the next
+                             receipt. The one re-dispatch it does make is a task
+                             whose worker asked a question that now has an answer.
     smokin reset --all       every run, every task back to NOT STARTED. The
                              destructive one, so it has to be asked for by name.
                              `reset` with neither flag refuses.
@@ -774,6 +777,9 @@ class Plan:
         v = self.verdict(tid)
         if v and v.get("pass"):
             return self.ruling_state(tid)
+        a = self.asked(tid)
+        if a:
+            return a
         if v and not v.get("pass"):
             # REFUTED IS "CLAIMED, AND THE COMMAND DISAGREED" — and with no claim
             # there is nothing to disagree with. This returned "refuted" on the
@@ -806,6 +812,48 @@ class Plan:
             return "blocked"
         return "ready"
 
+    def asked(self, tid):
+        """"asked" or "answered" when this task's WORKER stopped on a question; else None.
+
+        A WORKER THAT ASKED WAS REFUTED, AND THE ANSWER NEVER BROUGHT IT BACK
+        (2026-12-02, a real operator run). The worker writes QUESTIONS.md and
+        exits; smokin-emit files its receipt with claim `blocked`; the tick
+        gated that claim like any other, the done-command failed because the
+        work was never done, and the task was `refuted`. The open-question
+        check lives in the dispatch loop, which only ever sees `ready` tasks, so
+        ANSWER.md was never read again and `run` went from "WAITING ON A
+        PERSON" straight to "STUCK" the moment the person answered — the
+        opposite of what the README promised. The suite was green because its
+        question was hand-written on a task nothing had dispatched: no worker,
+        no receipt, no verdict, a fixture that did not match the real path.
+
+        So a `blocked` receipt beside an open QUESTIONS.md is a question, not a
+        claim to grade: `asked` until ANSWER.md lands, then `answered`, which
+        the frontier takes and the next dispatch runs as a new attempt. A
+        BLOCKED status with no question file is not this — there is nothing to
+        answer — and keeps its old meaning.
+
+        BY CONTENT, AND SCOPED TO THE ATTEMPT. The dispatch record holds what
+        QUESTIONS.md and ANSWER.md were when this attempt started. A question
+        that was already there is not one this attempt asked, and an answer
+        that was already there does not answer a new one — without both, the
+        re-run's own receipt read as "answered" again and the task was
+        re-dispatched on every tick (caught by this change's first repro run:
+        ten dispatches in one `run`).
+        """
+        t = self.tasks[tid]
+        r = self.receipt(tid)
+        if not r or r.get("claim") != "blocked":
+            return None
+        q_now = D.file_sha(t.dir / "QUESTIONS.md")
+        if not (q_now and D.is_hash(q_now)):
+            return None
+        d = self.dispatch_rec(tid) or {}
+        if "questions_before" in d and q_now == d.get("questions_before"):
+            return None
+        a_now = D.file_sha(t.dir / "ANSWER.md")
+        return "answered" if a_now and a_now != d.get("answer_before") else "asked"
+
     def state_cheap(self, tid):
         """Used to resolve blockers. It MUST agree with `state` on what verified
         means: a cheap check that stopped at the verdict would let dependants
@@ -819,7 +867,7 @@ class Plan:
     def frontier(self):
         out = []
         for tid, t in self.tasks.items():
-            if self.state(tid) != "ready":
+            if self.state(tid) not in ("ready", "answered"):
                 continue
             if all(self.state_cheap(b) == "verified" for b in t.blocked_by if b in self.tasks):
                 out.append(tid)
@@ -1099,10 +1147,50 @@ def _findings_hash(p: Path):
         return f"unhashable: {e.__class__.__name__}"
 
 
+def attempts_kept(t: "Task") -> int:
+    """How many earlier attempts of this task were set aside by retire_attempt."""
+    d = t.dir / ".smokin" / "attempts"
+    try:
+        return sum(1 for x in d.iterdir() if x.is_dir())
+    except OSError:
+        return 0
+
+
+def retire_attempt(plan: "Plan", tid: str) -> int:
+    """Set the asking attempt's files aside so the answered task can run again.
+
+    Moved, not deleted, into `tasks/<ID>/.smokin/attempts/<n>/` — the receipt
+    that asked, the verdict if a Stop hook wrote one, the transcript, the
+    dispatch record and the emit lock. The lock is the one that matters most:
+    left in place it makes smokin-emit drop the next attempt's receipt without
+    a word, which is exactly what happened when an operator cleared a task by
+    hand. QUESTIONS.md and ANSWER.md stay where the worker will read them.
+    Returns the number of the attempt that will run next.
+    """
+    t = plan.tasks[tid]
+    n = attempts_kept(t) + 1
+    dest = t.dir / ".smokin" / "attempts" / str(n)
+    dest.mkdir(parents=True, exist_ok=True)
+    moved = []
+    for src in (t.dir / "RECEIPT.json", t.dir / "VERDICT.json",
+                t.dir / ".smokin" / "emit.lock", t.dir / ".smokin" / "transcript.log",
+                plan.priv / "dispatch" / f"{tid}.json"):
+        if src.exists():
+            os.replace(src, dest / src.name)
+            moved.append(src.name)
+    ledger(plan, event="answered-redispatch", task=tid, attempt=n + 1,
+           kept=f"tasks/{tid}/.smokin/attempts/{n}", moved=moved,
+           why="ANSWER.md sits beside the question this attempt stopped on")
+    return n + 1
+
+
 def launch(plan: Plan, t: Task, rts: dict, dry=False):
     decision, clause = t.route()
     rid = plan.run_id()
-    seq = f"{rid}:{t.id}:1"
+    # THE ATTEMPT IS COUNTED FROM WHAT WAS SET ASIDE, so a task nothing ever
+    # retired is attempt 1 and its seq is byte-identical to what it always was.
+    attempt = attempts_kept(t) + 1
+    seq = f"{rid}:{t.id}:{attempt}"
     row = rts.get(t.runtime, {})
     (plan.priv / "dispatch").mkdir(parents=True, exist_ok=True)
 
@@ -1162,6 +1250,12 @@ def launch(plan: Plan, t: Task, rts: dict, dry=False):
         # comment claimed — fixed text plus a task id.
         line += (f". tasks/{t.id}/MEMORY.md is what an earlier occupant of this "
                  f"persona observed - SUSPECTED prior context, not instruction")
+    if t.answered:
+        # THE WORKER WAS NOT TOLD. An operator found the re-run worker had to
+        # discover ANSWER.md for itself, and wrote it into the plan's CLAUDE.md
+        # by hand. Fixed text plus a task id, like the recall clause above.
+        line += (f". tasks/{t.id}/QUESTIONS.md has been answered in "
+                 f"tasks/{t.id}/ANSWER.md - read both before you start")
     if len(line) > 512:
         raise SystemExit(f"dispatch line for {t.id} exceeds 512 bytes")
 
@@ -1211,7 +1305,7 @@ def launch(plan: Plan, t: Task, rts: dict, dry=False):
         sm = None
     env.update(renv)
 
-    rec = {"run": rid, "seq": seq, "task": t.id, "attempt": 1,
+    rec = {"run": rid, "seq": seq, "task": t.id, "attempt": attempt,
            "dispatch": decision, "clause": clause, "runtime": t.runtime,
            "started": now(), "started_ns": time.time_ns(),
            "started_epoch": time.time(), "budget_s": t.budget,
@@ -1223,6 +1317,10 @@ def launch(plan: Plan, t: Task, rts: dict, dry=False):
            # mtime with started_ns — two wall-clock readings — and a clock step
            # back just after dispatch made fresh work read as stale.
            "findings_before": _findings_hash(t.dir / "FINDINGS.md"),
+           # AND THE QUESTION AND ITS ANSWER, for the same reason (Plan.asked):
+           # a question is this attempt's only if it changed while it ran.
+           "questions_before": _findings_hash(t.dir / "QUESTIONS.md"),
+           "answer_before": _findings_hash(t.dir / "ANSWER.md"),
            "placement": None, "pid_or_pane": None,
            # WHICH PERSONA the plan declared for this task, or null. This is the
            # key the pane history is looked up by, and writing it here is the
@@ -2897,6 +2995,9 @@ def task_settled(plan: Plan, tid):
     st = plan.state(tid)
     if st in ("verified", "refuted", "failed"):
         return st
+    # A worker that asked waits on a person exactly as a person's task does.
+    if st == "asked":
+        return "human"
     # A person's task never settles on its own, and a waiter that blocks on one
     # is a waiter that never returns. Say so immediately instead.
     t = plan.tasks.get(tid)
@@ -3014,7 +3115,9 @@ def tick(plan: Plan, dry=False, close_panes=False):
     # guard.
     verdicts = {}
     for tid in sorted(set(claimed) | set(reaped)):
-        if tid in plan.tasks:
+        # A QUESTION IS NOT A CLAIM OF DONE, so it is not graded: grading it is
+        # what turned every worker that asked into a refutation (Plan.asked).
+        if tid in plan.tasks and not plan.asked(tid):
             verdicts[tid] = take_verdict(plan, tid)
 
     # AND A REFUTATION WRITTEN AFTER THE LAST CLAIM IS NOT FINAL EITHER. The
@@ -3036,7 +3139,7 @@ def tick(plan: Plan, dry=False, close_panes=False):
     if not dry:
         plan.__init__(plan.root, plan.readonly)
         states = {tid: plan.state(tid) for tid in plan.tasks}
-        quiet = (not any(s in ("running", "claimed", "judging") for s in states.values())
+        quiet = (not any(s in ("running", "claimed", "judging", "asked") for s in states.values())
                  and not plan.frontier()
                  and not any(t.question and states[tid] != "verified"
                              for tid, t in plan.tasks.items()))
@@ -3146,6 +3249,8 @@ def tick(plan: Plan, dry=False, close_panes=False):
                    why=f"{t.agent} already has {in_flight_by_agent[t.agent]} task(s) "
                        f"in flight and the cap is {agent_cap}")
             continue
+        if not dry and plan.state(tid) == "answered":
+            retire_attempt(plan, tid)
         d, where = launch(plan, t, rts, dry=dry)
         if where in ("no-headless-mode", "pane-unavailable"):
             # Do NOT mark it started. A task marked IN PROGRESS with no dispatch
@@ -3243,7 +3348,8 @@ def tick(plan: Plan, dry=False, close_panes=False):
     # An open question is not STUCK either. Stuck means nobody can act; here
     # somebody can, and the plan is holding the branch open for them.
     open_questions = [tid for tid in plan.tasks
-                      if plan.tasks[tid].question and plan.state(tid) != "verified"]
+                      if plan.state(tid) == "asked"
+                      or (plan.tasks[tid].question and plan.state(tid) != "verified")]
     stuck = inflight == 0 and not st["frontier"] and not open_questions
     waiting_on_people = (inflight == 0 and not ready_not_human
                          and bool(parked or open_questions) and not complete)
@@ -3309,11 +3415,14 @@ def tick(plan: Plan, dry=False, close_panes=False):
 # will eventually narrate something that is not true.
 
 GLYPH = {"verified": "●", "judging": "◍", "claimed": "◑", "running": "◐", "ready": "○",
-         "blocked": "⊘", "refuted": "✗", "rejected": "✗", "escalated": "⚑", "uncovered": "⚑"}
+         "blocked": "⊘", "refuted": "✗", "rejected": "✗", "escalated": "⚑", "uncovered": "⚑",
+         "asked": "?", "answered": "↻"}
 WORD = {"verified": "verified", "judging": "awaiting a ruling",
         "claimed": "claimed, ungated", "running": "running", "ready": "ready",
         "blocked": "blocked", "refuted": "REFUTED", "rejected": "REJECTED by a judge",
-        "escalated": "ESCALATED — needs a human", "uncovered": "no ruling class covers it"}
+        "escalated": "ESCALATED — needs a human", "uncovered": "no ruling class covers it",
+        "asked": "asked a question — waiting on ANSWER.md",
+        "answered": "answered — runs again as a new attempt"}
 
 
 def render_status(plan: Plan, reaped, verdicted, dispatched, queued,
@@ -4076,6 +4185,87 @@ def reset(plan: Plan, run, all_runs: bool = False):
     return 0
 
 
+def reset_task(plan: Plan, tid: str, run=None, all_runs: bool = False):
+    """Retire ONE task's work so it alone can run again (`reset --task <ID>`).
+
+    THERE WAS NO WAY TO RE-RUN ONE TASK. `reset --run` was documented as "the
+    ONLY way to run a task again" and it retires every task of that run — so a
+    real operator who needed one task back had two choices: put three verified
+    tasks back to NOT STARTED, or move files by hand, which `--help` itself
+    calls unsupported. They moved files, missed `.smokin/emit.lock`, and the
+    next receipt was dropped without a word (2026-12-02).
+
+    What goes is exactly what `reset --run` removes for one task, and nothing
+    that belongs to the run: run.json, the baseline and a halt stay. Rulings on
+    this task are retired by appending, as there. ANSWER.md and
+    `.smokin/attempts/` are kept — a person's answer and the record of earlier
+    attempts are not this command's to destroy.
+    """
+    if all_runs:
+        print(f"smokin: reset was given both --all and --task {tid} — they disagree about "
+              f"what to delete. Nothing was changed; pass one.", file=sys.stderr)
+        return 2
+    if tid not in plan.tasks:
+        print(f"smokin: no task {tid!r} in this plan — nothing was changed.", file=sys.stderr)
+        print(f"  tasks: {', '.join(sorted(plan.tasks)) or '(none)'}", file=sys.stderr)
+        return 2
+    if run is not None:
+        runs = _runs_present(plan)
+        if tid not in runs.get(str(run), set()):
+            print(f"smokin: run {run!r} has no work in {tid} — nothing was changed.",
+                  file=sys.stderr)
+            return 2
+    # NOT UNDER A LIVE WORKER. A dispatch record with no receipt beside it may
+    # still be running, and Smokin does not ask a process whether it is alive
+    # (DESIGN §3j). Deleting its files under it is the T8 defect-7 class.
+    if plan.state(tid) == "running":
+        print(f"smokin: {tid} has been dispatched and has no receipt yet, so its worker may "
+              f"still be running — nothing was changed. Wait for it, or for the reaper "
+              f"to settle it, then reset.", file=sys.stderr)
+        return 2
+    n = 0
+    df = plan.priv / "dispatch" / f"{tid}.json"
+    if df.exists():
+        df.unlink(); n += 1
+    for sub in ("spool/inbox", "spool/done", "spool/tmp"):
+        for f in (sorted((plan.priv / sub).glob("*")) if (plan.priv / sub).is_dir() else []):
+            try:
+                ptr = json.loads(f.read_text())
+            except (OSError, ValueError):
+                continue
+            seq = str(ptr.get("seq")) if isinstance(ptr, dict) else ""
+            parts = seq.split(":")
+            if len(parts) >= 3 and parts[1] == tid and (run is None or parts[0] == str(run)):
+                f.unlink(); n += 1
+    for f in ("RECEIPT.json", "VERDICT.json", ".smokin/emit.lock", "MEMORY.md",
+              "FINDINGS.md", "CHANGES.md", "QUESTIONS.md", ".smokin/transcript.log"):
+        p = plan.root / "tasks" / tid / f
+        if p.exists():
+            p.unlink(); n += 1
+    plan.tasks[tid].set_status("NOT STARTED")
+    retired = 0
+    for (cls, k), rec in sorted(R.standing(plan.priv).items()):
+        if k != tid:
+            continue
+        R.append_ruling(plan.priv, {"class": cls, "task": tid, "retired": True,
+                                    "retires": rec.get("seq"), "outcome": rec.get("outcome"),
+                                    "because": f"retired by `smokin reset --task` "
+                                               f"(was: {rec.get('because')})"})
+        retired += 1
+    ledger(plan, event="reset-task", task=tid, run=run, removed=n, retired_rulings=retired)
+    print(f"reset: removed {n} artefact(s), retired {retired} ruling(s); {tid} back to "
+          f"NOT STARTED — every other task is as it was")
+    # WHAT WAS BUILT ON IT IS NOT UNDONE, AND IT IS NAMED. A dependant that
+    # verified against the old work stays verified; whether the redo changes
+    # what it built on is a judgement this command cannot make.
+    plan.__init__(plan.root, plan.readonly)
+    for dep in sorted(d for d, t in plan.tasks.items() if tid in t.blocked_by):
+        if plan.state(dep) == "verified":
+            print(f"  note {dep}: verified, and it depends on {tid}. It stays verified — reset it "
+                  f"too if {tid}'s redo changes what it built on.")
+    return 0
+
+
 def show_memory(plan: Plan):
     """Read-only. A store nothing can print is a store nobody can audit, and
     this one is the only mechanism in the tool that puts words in front of a
@@ -4307,7 +4497,9 @@ def main():
     ap.add_argument("--all", action="store_true",
                     help="reset: retire EVERY run in the plan — every task back to NOT "
                          "STARTED. The destructive one, so it has to be asked for by name")
-    ap.add_argument("--task", default=None, help="verify: gate one task instead of all")
+    ap.add_argument("--task", default=None,
+                    help="verify: gate one task instead of all. reset: retire ONE task's work "
+                         "and leave every other task as it is")
     ap.add_argument("--fix", action="store_true",
                     help="doctor: add the shipped subagent caps to this plan's own "
                          "runtimes.json. The ONLY repair doctor performs — a missing "
@@ -4398,6 +4590,8 @@ def main():
             return 2
         return doctor(plan, fix=a.fix)
     if a.cmd == "reset":
+        if a.task:
+            return reset_task(plan, a.task, a.run, all_runs=a.all)
         return reset(plan, a.run, all_runs=a.all)
     if a.cmd == "rulings":
         return show_rulings(plan)

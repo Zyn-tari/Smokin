@@ -177,6 +177,26 @@ for f in FIELDS:
             readers.append((p.name, f))
 chk("no executable reads any of them", readers, [])
 
+print("\n=== 6 · SMOKIN.json, the file agents are told to read, has tick's codes ===")
+# THE FILE AN AGENT IS SENT TO WAS THE WRONG ONE (2026-12-02, a real operator
+# run). README's "For an agent reading this" says read SMOKIN.json instead of the
+# README; its exitCodes listed 0-3 and its howToOperateIt said tick "until exit 0
+# or 3", while tick also returns 4 (halted) and 5 (waiting on a person). Derived
+# from bin/smokin's own `tick`, as above, so the file cannot drift again.
+import json as _json
+tick_fn = next((f for f in ast.walk(tree)
+                if isinstance(f, ast.FunctionDef) and f.name == "tick"), None)
+chk("bin/smokin has a tick()", tick_fn is not None, True)
+tick_codes = sorted(ints_returned(tick_fn) | pre) if tick_fn else []
+print(f"  derived from tick():      {tick_codes}")
+chk("the derivation found tick's halted and waiting codes", {4, 5} <= set(tick_codes), True)
+spec = _json.loads((ROOT / "SMOKIN.json").read_text())
+listed = sorted(int(k) for k in spec["readThisIfYouAreAnAgent"]["exitCodes"])
+chk("SMOKIN.json's exitCodes are exactly what tick can return", listed, tick_codes)
+how = " ".join(spec["readThisIfYouAreAnAgent"]["howToOperateIt"])
+chk("...and howToOperateIt names every code that ends the loop",
+    [c for c in tick_codes if c not in (1, 2) and str(c) not in how], [])
+
 print()
 if fails:
     print(f"\033[31m{fails} failed\033[0m")

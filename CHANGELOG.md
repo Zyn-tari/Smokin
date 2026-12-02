@@ -1,5 +1,35 @@
 # Changelog
 
+## Unreleased — an answered question brings its task back; one task can be reset · 2026-12-02
+
+Found by a real operator's run, reproduced with a fake worker before anything changed
+(`operator-run-findings/tools/answer-repro.sh`).
+
+**A worker that asked was refuted, and the answer never brought it back.** It wrote `QUESTIONS.md` and exited;
+smokin-emit filed its receipt as `blocked`; the tick graded that like a claim of done, the done-command failed, and the
+task was `refuted`. The open-question check sat in the dispatch loop, which only sees ready tasks, so `run` printed
+"WAITING ON A PERSON" and then, the moment the person answered, "STUCK". The README's "carries on by itself the moment
+the answer lands" was true only for a question written by hand on a task nothing had dispatched — which is the only
+case the suite tested. Now such a task is `asked`, then `answered`, and runs again as a new attempt: the asking
+attempt is set aside under `tasks/<ID>/.smokin/attempts/<n>/` (emit lock included), the seq carries the attempt number,
+and the dispatch line tells the worker `ANSWER.md` is waiting. A question and an answer are scoped to the attempt by
+content (`questions_before`/`answer_before` on the dispatch record) — without that, the re-run's own receipt read as
+answered again and the task was re-dispatched on every tick, which this change's first repro run caught (ten
+dispatches in one `run`). A second question needs a new answer. `smokin wait` returns 5 on an asked task.
+`tests/test-continuity.py` §7d2: the WORKER writes the question.
+
+**`reset --task <ID>`**: one task's work retired, every other task as it was — the operator otherwise had to choose
+between resetting three verified tasks and moving files by hand (and the hand path missed the emit lock, which
+silently dropped the next receipt). Refused while the task may still be running, for an unknown task, and with
+`--all`; a verified dependant is named. `tests/test-reset-scope.py` §11.
+
+**Docs.** `SMOKIN.json`, the file agents are told to read instead of the README, listed exit codes 0–3 and said tick
+"until 0 or 3"; tick also returns 4 and 5 — now listed, and derived from `tick()` by
+`tests/test-exit-codes-documented.py` §6. The README now states the default budget (900 s, also the in-process
+maximum) and that a budget is when Smokin stops waiting, not when the worker stops: an over-budget worker keeps running
+and spending, and `run` can say STUCK while it does. Whether the reaper should stop an in-process worker it launched is
+left with the owner.
+
 ## Unreleased — the claim file, finished · 2026-12-01
 
 cc-332-alignment's last health round left the claim file with one gap and four behaviours nothing probed (round 6, rows
