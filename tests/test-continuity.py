@@ -480,6 +480,9 @@ fi
 if [ "$tid" = T1 ] && [ ! -f tasks/T1/ANSWER.md ]; then
   printf '# T1 asks\n\nLinear or exponential?\n' > tasks/T1/QUESTIONS.md; exit 0
 fi
+if [ "$tid" = T1 ] && [ -f tasks/T1/DECLARE2 ]; then
+  sed -i 's/^\*\*Status:\*\*.*/**Status:** BLOCKED/' tasks/T1/TASK.md; exit 0
+fi
 if [ "$tid" = T1 ] && [ -f tasks/T1/SECOND ] && ! grep -q again tasks/T1/QUESTIONS.md; then
   printf '# T1 asks again\n\nCapped where?\n' > tasks/T1/QUESTIONS.md; exit 0
 fi
@@ -535,6 +538,15 @@ r = run_cli(RUN, p)
 chk("a new answer runs it again and it verifies, as attempt 3",
     (r.returncode, S.Plan(p).state("T1"),
      json.loads((p / ".smokin" / "dispatch" / "T1.json").read_text())["attempt"]), (0, "verified", 3))
+
+p = asker("blockedafteranswer")
+run_cli(RUN, p)
+(p / "tasks" / "T1" / "ANSWER.md").write_text("Exponential.\n")
+(p / "tasks" / "T1" / "DECLARE2").write_text("")
+r = run_cli(RUN, p)
+chk("a re-run that declares BLOCKED without a NEW question is not read as one",
+    S.Plan(p).state("T1") in ("asked", "answered"), False)
+chk("...and it is not re-dispatched in a loop", r.stdout.count("dispatch T1"), 1)
 
 p = asker("declaredblock")
 (p / "tasks" / "T1" / "DECLARE").write_text("")
