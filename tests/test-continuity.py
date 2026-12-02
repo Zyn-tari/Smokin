@@ -488,7 +488,16 @@ if [ "$tid" = T1 ] && [ -f tasks/T1/SECOND ] && ! grep -q again tasks/T1/QUESTIO
 fi
 echo done > "tasks/$tid/OUT.md"
 """
-RUN = ["run", "--no-wait", "--max-ticks", "30", "--interval", "0.2"]
+RUN = ["run", "--no-wait", "--max-ticks", "30", "--interval", "0.2", "--max-wait", "3"]
+_real_run_cli = run_cli
+def run_cli(args, plan):
+    """A run that never settles is a FAILED check here, not a crashed harness: a
+    TimeoutExpired used to end this file before any check could name what broke
+    (a mutant that leaves T1 claimed for ever made `run` wait out its timeout)."""
+    try:
+        return _real_run_cli(args, plan)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(args, "TIMEOUT", stdout="", stderr="timed out")
 def asker(name):
     p = mkplan(name, [dict(tid="T1", owner="worker-a", agent="impl"),
                       dict(tid="T2", owner="worker-b", agent="impl2")])
@@ -554,6 +563,8 @@ r = run_cli(RUN, p)
 chk("CONTROL: **Status:** BLOCKED with no question keeps its old meaning — not `asked`",
     S.Plan(p).state("T1") in ("asked", "answered"), False)
 
+
+run_cli = _real_run_cli
 
 print("\n=== 7e · `smokin status` answers the question the update policy asks ===")
 # THE DEFECT. CHANGELOG's update policy says "smokin status <plan> — 0 = complete,
