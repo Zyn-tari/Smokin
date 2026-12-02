@@ -525,9 +525,13 @@ chk("...T1 verified", S.Plan(p).state("T1"), "verified")
 chk("...dispatched ONCE after the answer, not on every tick", r.stdout.count("dispatch T1"), 1)
 rec = json.loads((p / ".smokin" / "dispatch" / "T1.json").read_text())
 chk("...as attempt 2, with its own seq", (rec["attempt"], rec["seq"].endswith(":T1:2")), (2, True))
+_a1 = p / "tasks" / "T1" / ".smokin" / "attempts" / "1"
 chk("...the asking attempt kept, not deleted, under .smokin/attempts/1",
-    sorted(x.name for x in (p / "tasks" / "T1" / ".smokin" / "attempts" / "1").iterdir())[:2],
+    sorted(x.name for x in _a1.iterdir())[:2] if _a1.is_dir() else [],
     ["RECEIPT.json", "T1.json"])
+_rc = json.loads((p / "tasks" / "T1" / "RECEIPT.json").read_text())
+chk("...and the re-run's receipt does not claim `blocked` — the answered question was not its own",
+    _rc.get("claim") != "blocked", True)
 L = lines(p)
 chk("...and the re-run worker was TOLD the answer exists", "ANSWER.md" in (L[-1] if L else ""), True)
 chk("SILENT CONTROL: the first dispatch line said nothing about an answer",
